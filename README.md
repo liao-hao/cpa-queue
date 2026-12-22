@@ -44,6 +44,7 @@ plugins:
 | macOS Intel | `plugins/darwin/amd64/cpa-queue.dylib` |
 | macOS Apple Silicon | `plugins/darwin/arm64/cpa-queue.dylib` |
 | Windows x86-64 | `plugins/windows/amd64/cpa-queue.dll` |
+| Windows ARM64 | `plugins/windows/arm64/cpa-queue.dll` |
 
 ## 配置
 

@@ -14,6 +14,7 @@ targets = {
     "linux_amd64": "so",
     "linux_arm64": "so",
     "windows_amd64": "dll",
+    "windows_arm64": "dll",
 }
 version = re.search(r'version\s*=\s*"(\d+\.\d+\.\d+)"', (root / "main.go").read_text())[
     1
@@ -25,6 +26,12 @@ dest.mkdir(exist_ok=True)
 for platform, ext in targets.items():
     filename = "cpa-queue." + ext
     data = (root / "bin" / platform / filename).read_bytes()
+    if platform.startswith("windows_"):
+        # Verify the PE machine field before publishing a cross-compiled DLL.
+        pe = int.from_bytes(data[60:64], "little")
+        expected = 0xAA64 if platform.endswith("arm64") else 0x8664
+        assert data[:2] == b"MZ" and data[pe : pe + 4] == b"PE\0\0"
+        assert int.from_bytes(data[pe + 4 : pe + 6], "little") == expected
     assert b"cliproxy_plugin_init_v2" in data
     assert all(
         name not in data

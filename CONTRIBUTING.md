@@ -25,6 +25,6 @@ Use `gofmt` for Go. Keep the UI self-contained, use the authenticated management
 ## Release checklist
 
 1. Update the version in `main.go`, documentation and UI fixtures. Run the unit, integration and browser tests.
-2. Run `scripts/build.sh` on each target or specify `GOOS`, `GOARCH` and an appropriate cross compiler in `CC`. Keep each resulting library in `bin/<goos>_<goarch>/`.
-3. Run `python3 scripts/package.py`. Verify the five ZIPs and `dist/checksums.txt` against the [store requirements](https://github.com/router-for-me/CLIProxyAPI-Plugins-Store). Confirm the extracted artifacts load on the platforms being tested.
+2. Run `scripts/build.sh` on each target or specify `GOOS`, `GOARCH` and an appropriate cross compiler in `CC`. Build both amd64 and arm64 for Linux, macOS and Windows. For Windows ARM64, use an ARM64-targeting C compiler such as llvm-mingw or a Zig wrapper targeting `aarch64-windows-gnu`. Keep each resulting library in `bin/<goos>_<goarch>/`.
+3. Run `python3 scripts/package.py`. Verify the six ZIPs and `dist/checksums.txt` against the [store requirements](https://github.com/router-for-me/CLIProxyAPI-Plugins-Store). Confirm the extracted artifacts load on the platforms being tested.
 4. Publish a dotted numeric tag starting with `v` and attach only the versioned ZIPs and checksum file. Keep `registry.json` aligned with the public catalog and describe testing limits in the release notes.

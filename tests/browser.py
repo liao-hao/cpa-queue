@@ -77,7 +77,7 @@ def snapshot():
     recent[2].update(waitMs=5000, outcome="timeout")
     recent[6].update(waitMs=0, outcome="full")
     return {
-        "version": "0.2.0",
+        "version": "0.2.1",
         "now": now,
         "timezone": "Asia/Shanghai",
         "limit": 10,
