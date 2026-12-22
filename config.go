@@ -1,0 +1,91 @@
+package main
+
+import (
+	"errors"
+	"strings"
+	"time"
+	_ "time/tzdata"
+	"unicode"
+	"unicode/utf8"
+
+	"gopkg.in/yaml.v3"
+)
+
+type config struct {
+	Max      int               `yaml:"max_concurrency"`
+	Queue    int               `yaml:"max_queue"`
+	Wait     time.Duration     `yaml:"wait_timeout"`
+	Timezone string            `yaml:"timezone"`
+	Aliases  map[string]string `yaml:"caller_aliases"`
+}
+
+func defaults() config {
+	return config{Max: 10, Queue: 10, Wait: 5 * time.Second, Timezone: "UTC"}
+}
+
+func parseConfig(raw []byte) (config, error) {
+	c := defaults()
+	if err := yaml.Unmarshal(raw, &c); err != nil {
+		return c, errors.New("invalid field type or duration")
+	}
+	return c, nil
+}
+
+func (c config) location() (*time.Location, error) {
+	switch {
+	case c.Max < 1 || c.Max > 1000:
+		return nil, errors.New("max_concurrency must be 1..1000")
+	case c.Queue < 0 || c.Queue > 1000:
+		return nil, errors.New("max_queue must be 0..1000")
+	case c.Wait < 0 || c.Wait > 30*time.Second || c.Wait%time.Millisecond != 0:
+		return nil, errors.New("wait_timeout must be 0..30s in whole milliseconds")
+	case c.Timezone == "" || len(c.Timezone) > 80:
+		return nil, errors.New("expected an IANA timezone")
+	case len(c.Aliases) > 4096:
+		return nil, errors.New("too many caller aliases")
+	}
+	for key, label := range c.Aliases {
+		if len(key) != 12 || !hexOnly(key) || strings.TrimSpace(label) == "" || utf8.RuneCountInString(label) > 48 || strings.IndexFunc(label, unicode.IsControl) >= 0 || secretLike(label) {
+			return nil, errors.New("caller_aliases requires a 12-character lowercase hex ID and a short display name")
+		}
+	}
+	zone, err := time.LoadLocation(c.Timezone)
+	if err != nil {
+		return nil, errors.New("unknown timezone")
+	}
+	return zone, nil
+}
+
+func hexOnly(value string) bool {
+	for _, r := range value {
+		if !(r >= 'a' && r <= 'f' || r >= '0' && r <= '9') {
+			return false
+		}
+	}
+	return true
+}
+
+// Only accept the SDK's opaque caller scope. Never use raw request headers.
+func callerCode(scope string) string {
+	if len(scope) != 64 || !hexOnly(scope) {
+		return ""
+	}
+	return strings.Clone(scope[:12])
+}
+
+func secretLike(s string) bool {
+	s = strings.ToLower(s)
+	return strings.Contains(s, "sk-") || strings.Contains(s, "bearer ") || strings.HasPrefix(s, "eyj") || strings.Contains(s, "ghp_") || strings.Contains(s, "github_pat_")
+}
+
+func modelLabel(model string) string {
+	if model == "" || len(model) > 96 || secretLike(model) {
+		return "—"
+	}
+	for _, r := range model {
+		if !unicode.IsLetter(r) && !unicode.IsDigit(r) && !strings.ContainsRune("-_.:/()+@", r) {
+			return "—"
+		}
+	}
+	return strings.Clone(model)
+}

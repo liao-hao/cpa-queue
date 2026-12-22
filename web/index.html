@@ -1,0 +1,113 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>CPA Queue</title>
+<style>/*QUEUE_CSS*/</style>
+</head>
+<body>
+<svg class="symbols" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
+  <symbol id="brand" viewBox="0 0 64 64">
+    <rect width="64" height="64" rx="15" fill="#0F766E"/>
+    <path d="M15 19h24m-24 13h15M15 45h24" stroke="#fff" stroke-width="6" stroke-linecap="round" fill="none"/>
+    <path d="m42 25 7 7-7 7" stroke="#9CF4DA" stroke-width="6" stroke-linejoin="round" stroke-linecap="round" fill="none"/>
+  </symbol>
+  <symbol id="tune" viewBox="0 0 24 24"><path d="M3 7h4m4 0h10M3 17h10m4 0h4"/><circle cx="9" cy="7" r="2.5"/><circle cx="15" cy="17" r="2.5"/></symbol>
+  <symbol id="lock" viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="11" rx="3"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/></symbol>
+  <symbol id="pause" viewBox="0 0 24 24"><path d="M8 5v14M16 5v14" stroke-width="3"/></symbol>
+  <symbol id="play" viewBox="0 0 24 24"><path d="m7 5 12 7-12 7z"/></symbol>
+  <symbol id="close" viewBox="0 0 24 24"><path d="m6 6 12 12M6 18 18 6"/></symbol>
+  <symbol id="clock" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="M12 7v5l3 2"/></symbol>
+  <symbol id="activity" viewBox="0 0 24 24"><path d="M2 12h5l3-8 4 16 3-8h5"/></symbol>
+  <symbol id="bars" viewBox="0 0 24 24"><path d="M4 6h16M4 12h11M4 18h6"/></symbol>
+  <symbol id="deny" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9"/><path d="m6 6 12 12"/></symbol>
+  <symbol id="inbox" viewBox="0 0 24 24"><path d="M3 13h5l2 3h4l2-3h5M3 13l4-8h10l4 8v6H3z"/></symbol>
+  <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h15m-6-6 6 6-6 6"/></symbol>
+</svg>
+<main>
+  <header class="top">
+    <div class="identity"><svg class="logo"><use href="#brand"/></svg><h1>CPA Queue</h1><span class="scope" data-i="subtitle"></span></div>
+    <div class="tools">
+      <span id="live" class="live" hidden><i></i><span id="liveText"></span></span>
+      <button id="refresh" class="iconbtn" hidden><svg class="ico"><use href="#pause"/></svg></button>
+      <button id="locale" class="locale">EN</button>
+      <button id="signout" class="iconbtn" hidden data-tip="signout"><svg class="ico"><use href="#lock"/></svg></button>
+      <button id="settings" hidden><svg class="ico"><use href="#tune"/></svg><span data-i="settings"></span></button>
+    </div>
+  </header>
+  <section id="signin" class="auth">
+    <form id="access" class="panel">
+      <div class="tile"><svg class="ico"><use href="#lock"/></svg></div>
+      <h2 data-i="unlock"></h2>
+      <p id="authHelp"></p>
+      <label for="key" id="keyLabel"></label>
+      <input id="key" type="password" autocomplete="off" spellcheck="false" required maxlength="4096">
+      <div id="authError" class="error" role="alert" hidden></div>
+      <button class="primary" id="enter" type="submit" disabled><span data-i="enter"></span><svg class="ico"><use href="#arrow"/></svg></button>
+      <small data-i="privacy"></small>
+    </form>
+  </section>
+  <div id="dashboard" hidden>
+    <p class="error" id="warning" role="alert" hidden></p>
+    <div class="summary">
+      <article class="panel"><h2><svg class="ico teal"><use href="#activity"/></svg><span data-i="active"></span></h2><div class="metric"><strong id="active"></strong><span id="limit"></span></div><div class="meter" id="activeBar"></div></article>
+      <article class="panel"><h2><svg class="ico amber"><use href="#bars"/></svg><span data-i="queue"></span></h2><div class="metric"><strong id="queued"></strong><span id="maxQueue"></span></div><div class="meter orange" id="queueBar"></div></article>
+      <article class="panel"><h2><svg class="ico"><use href="#clock"/></svg><span data-i="longest"></span></h2><div class="metric"><strong id="longest"></strong><span data-i="sec"></span></div><small id="deadline"></small></article>
+      <article class="panel"><h2><svg class="ico"><use href="#deny"/></svg><span data-i="rejects"></span></h2><div class="metric"><strong id="rejected"></strong><span id="rejectUnit"></span></div><small id="reason"></small></article>
+    </div>
+    <div class="overview">
+      <section class="panel plot">
+        <div class="row"><h2 data-i="trend"></h2>
+          <div class="seg" id="range"><button data-span="5">5m</button><button data-span="15">15m</button><button data-span="30" aria-pressed="true">30m</button></div>
+        </div>
+        <div class="legend"><span><i></i><span data-i="active"></span></span><span><i></i><span data-i="queue"></span></span><small data-i="bucket"></small></div>
+        <div id="plotArea" tabindex="0"><svg id="chart" role="img"></svg><div id="tip" hidden></div></div>
+      </section>
+      <section class="panel day"><div class="row"><h2 data-i="today"></h2><small id="date"></small></div>
+        <dl>
+          <div><dt data-i="admitted"></dt><dd id="admitted"></dd></div>
+          <div><dt data-i="peak"></dt><dd id="peak"></dd></div>
+          <div><dt data-i="waited"></dt><dd id="waited"></dd></div>
+          <div><dt data-i="avg"></dt><dd id="avg"></dd></div>
+          <div><dt data-i="cancel"></dt><dd id="canceled"></dd></div>
+        </dl>
+        <small id="since"></small>
+      </section>
+    </div>
+    <section class="panel requests">
+      <div class="tabs" id="tabs">
+        <button data-view="active" aria-pressed="true"><span data-i="active"></span><b id="nActive"></b></button>
+        <button data-view="queue"><span data-i="queue"></span><b id="nQueue"></b></button>
+        <button data-view="recent"><span data-i="recent"></span><b id="nRecent"></b></button>
+      </div>
+      <div class="gridWrap">
+        <table><thead id="heads"></thead><tbody id="items"></tbody></table>
+        <div id="empty" hidden><svg class="ico"><use href="#inbox"/></svg><span id="emptyLabel"></span></div>
+      </div>
+      <div class="foot"><small id="tableInfo"></small><div id="pager"><button id="prev" data-tip="prev">‹</button><small id="page"></small><button id="next" data-tip="next">›</button></div></div>
+    </section>
+    <footer><div><span id="version"></span> · <a href="https://github.com/liao-hao/cpa-queue" target="_blank" rel="noopener noreferrer">GitHub ↗</a></div><span id="sync"></span></footer>
+  </div>
+</main>
+<dialog id="editor" aria-labelledby="dialogTitle">
+  <form id="config">
+    <div class="row"><h2 id="dialogTitle" data-i="settings"></h2><button type="button" id="closeEditor" class="iconbtn" data-tip="close"><svg class="ico"><use href="#close"/></svg></button></div>
+    <p data-i="scope"></p>
+    <div class="fields">
+      <label><span data-i="concurrency"></span><input id="cfgLimit" type="number" min="1" max="1000" required></label>
+      <label><span data-i="capacity"></span><input id="cfgQueue" type="number" min="0" max="1000" required></label>
+      <label><span data-i="timeout"></span><input id="cfgWait" type="number" min="0" max="30" step="0.001" required></label>
+      <label><span data-i="zone"></span><input id="cfgZone" type="text" list="zones" maxlength="80" required spellcheck="false"></label>
+      <datalist id="zones"><option>UTC</option><option>Asia/Shanghai</option><option>Asia/Tokyo</option><option>America/Los_Angeles</option><option>Europe/London</option></datalist>
+    </div>
+    <small data-i="limitsHint"></small>
+    <details id="aliases"><summary data-i="aliases"></summary><p data-i="aliasHint"></p><div id="aliasRows"></div><button id="addAlias" type="button" data-i="addAlias"></button></details>
+    <div id="formError" role="alert" class="error" hidden></div>
+    <div class="actions"><button type="button" data-i="discard" id="discard"></button><button type="submit" class="primary" id="save" data-i="save"></button></div>
+  </form>
+</dialog>
+<div id="toast" role="status" hidden></div>
+<script>/*QUEUE_JS*/</script>
+</body>
+</html>
