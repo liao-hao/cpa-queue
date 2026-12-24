@@ -2,6 +2,7 @@
 
 import hashlib
 import json
+import os
 import re
 import zipfile
 from pathlib import Path
@@ -19,6 +20,11 @@ targets = {
 version = re.search(r'version\s*=\s*"(\d+\.\d+\.\d+)"', (root / "main.go").read_text())[
     1
 ]
+if (
+    os.environ.get("GITHUB_REF_TYPE") == "tag"
+    and os.environ["GITHUB_REF_NAME"] != f"v{version}"
+):
+    raise SystemExit(f"Release tag must match main.go (v{version})")
 record = json.loads((root / "registry.json").read_text())["plugins"][0]
 assert record["id"] == "cpa-queue"
 sums = []

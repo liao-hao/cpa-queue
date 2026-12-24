@@ -97,6 +97,13 @@ class Upstream:
 @contextlib.asynccontextmanager
 async def process(args, base, extra=None):
     env = {"HOME": str(base), "PATH": os.defpath, "TMPDIR": str(base), **(extra or {})}
+    if os.name == "nt":
+        env.update(
+            SystemRoot=os.environ["SystemRoot"],
+            USERPROFILE=str(base),
+            TEMP=str(base),
+            TMP=str(base),
+        )
     if platform.system() == "Darwin":
         profile = '(version 1)(allow default)(deny network-outbound)(allow network-outbound (remote ip "localhost:*"))'
         args = ["sandbox-exec", "-p", profile, *args]
@@ -133,9 +140,12 @@ async def run(base, stack, extra=None, *, priorities=(9,)):
     await web.TCPSite(runner, HOST, up).start()
     binary = Path(os.environ["CPA_BIN"]).resolve()
     plugin = Path(os.environ["QUEUE_LIB"]).resolve()
-    machine = {"x86_64": "amd64", "aarch64": "arm64", "arm64": "arm64"}[
-        platform.machine()
-    ]
+    machine = {
+        "x86_64": "amd64",
+        "amd64": "amd64",
+        "aarch64": "arm64",
+        "arm64": "arm64",
+    }[platform.machine().lower()]
     directory = base / "plugins" / platform.system().lower() / machine
     directory.mkdir(parents=True)
     shutil.copyfile(plugin, directory / ("cpa-queue" + plugin.suffix))
@@ -274,7 +284,7 @@ async def run(base, stack, extra=None, *, priorities=(9,)):
     # The listener can accept requests before CPA starts monitoring config
     # changes. Wait for the watcher before sending the first settings PATCH.
     async def watching():
-        return "file watcher started" in (base / "service.log").read_text()
+        return b"file watcher started" in (base / "service.log").read_bytes()
 
     await until(watching)
 
@@ -418,7 +428,13 @@ async def run(base, stack, extra=None, *, priorities=(9,)):
         assert results == [200] * 3 and upstream.peaks == [1, 1, 1]
         await until(lambda: counts(0, 0))
         assert (await state())["daily"]["queued"] == 0
-        print("PASS tied peers under load", priorities, flush=True)
+        print(
+            "PASS tied peers under load",
+            priorities,
+            "peaks",
+            upstream.peaks,
+            flush=True,
+        )
         return
 
     if len(priorities) == 2:
@@ -478,6 +494,8 @@ async def run(base, stack, extra=None, *, priorities=(9,)):
         assert not any(a["running"] or a["waiting"] for a in s["accounts"])
         print(
             "PASS per-credential caps, account directory, pinned WS queue and spare HTTP/WS capacity",
+            "peaks",
+            upstream.peaks,
             flush=True,
         )
         # Reconnecting with the same explicit session ID keeps the
@@ -528,7 +546,10 @@ async def run(base, stack, extra=None, *, priorities=(9,)):
         await until(lambda: counts(0, 0))
         assert await turn(persistent) == 200
     print(
-        "PASS WS reuse, mixed HTTP and WS, caller labels, FIFO and overflow", flush=True
+        "PASS WS reuse, mixed HTTP and WS, caller labels, FIFO and overflow",
+        "peak",
+        upstream.peak,
+        flush=True,
     )
     await until(lambda: counts(0, 0))
     await patch({"max_concurrency": 1, "wait_timeout": "300ms"})
