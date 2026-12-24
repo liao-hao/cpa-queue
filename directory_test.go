@@ -21,9 +21,9 @@ func (h *directoryHost) Do(method string, in, out any, wait bool) error {
 		return errors.New("sensitive host detail")
 	}
 	return json.Unmarshal([]byte(`{"files":[
-        {"id":"raw-private.json","email":"alice@example.invalid","name":"private","path":"private","note":"private"},
-        {"id":"token-only","account":"should-not-appear@example.invalid"},
-        {"id":"other","email":"Private <private@example.invalid>"},
+        {"id":"raw-private.json","provider":"codex","account_type":"oauth","email":"alice@example.invalid","name":"private","path":"private","note":"private"},
+        {"id":"token-only","provider":"Gemini","account_type":"api_key","account":"should-not-appear@example.invalid"},
+        {"id":"other","provider":"private-provider","account_type":"private-kind","email":"Private <private@example.invalid>"},
         {"id":"disabled","disabled":true,"email":"disabled@example.invalid"},
         {"email":"missing-id@example.invalid"}
     ]}`), out)
@@ -52,8 +52,14 @@ func TestDirectoryIsAdminOnlyAndIndependent(t *testing.T) {
 	if json.Unmarshal(r.Body, &data) != nil || len(data.Accounts) != 3 {
 		t.Fatal("unexpected rows")
 	}
-	if data.Accounts[0] != (credential{Code: authKey("raw-private.json").code(), Email: "alice@example.invalid"}) || data.Accounts[1].Email != "" || data.Accounts[2].Email != "" {
-		t.Fatal("email or ID projection")
+	for i, want := range []credential{
+		{Code: authKey("raw-private.json").code(), Email: "alice@example.invalid", Provider: "Codex", Kind: "oauth"},
+		{Code: authKey("token-only").code(), Provider: "Gemini", Kind: "api_key"},
+		{Code: authKey("other").code()},
+	} {
+		if data.Accounts[i] != want {
+			t.Errorf("incorrect credential projection at row %d", i)
+		}
 	}
 	for _, text := range []string{"private", "token-only", "disabled", "missing-id", "should-not-appear"} {
 		if strings.Contains(string(r.Body), text) {

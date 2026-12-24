@@ -441,6 +441,10 @@ dialog {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+.requests td.accountCell {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
 .requests th {
   padding-block: 9px;
   background: var(--soft);

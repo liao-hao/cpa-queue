@@ -57,7 +57,8 @@ Linux amd64、CPA 8.1.37、Candy 0.4.10、开启请求日志，客户端与模�
 
 ## 面板与升级排查
 
-- 静态页面可匿名加载。状态和邮箱分别由认证接口 `/v0/management/cpa-queue/status`、`/v0/management/cpa-queue/accounts` 提供。未登录应返回 401 或 403。前者约每 2 秒刷新，后者约每 2 分钟调用一次 `host.auth.list`。脱敏仅改变显示，标签页只保存开关。
+- 静态页面可匿名加载。状态和账号目录分别由认证接口 `/v0/management/cpa-queue/status`、`/v0/management/cpa-queue/accounts` 提供。未登录应返回 401 或 403。前者约每 2 秒刷新，后者约每 2 分钟调用一次 `host.auth.list`。脱敏仅改变显示，标签页只保存开关。
+- 面板按短编号合并状态和目录，尚未使用的已启用凭据也会显示。目录的可选字段 `provider` 只返回已知供应商的显示名，`kind` 只取宿主 `account_type` 中的 `api_key` 或 `oauth`。宿主的 `account` 可能包含完整密钥，禁止透传。缺少邮箱时保留短编号，不能据此推断凭据类型。
 - CPAMP 通过同源宿主接口代发请求。反复要求密钥时先核对宿主是否支持 `__CPAMP_PLUGIN_HOST__`。原版 1.14.14 需单独部署匹配的适配页，插件 ZIP 不含宿主页面。不要从父页面存储复制密钥。配置保存使用 CPA 的 `PATCH /v0/management/plugins/cpa-queue/config`，写入前检查冲突，写入后核对生效值。
 - [集成测试](../tests/integration.py) 用较小的上限复现关键行为，包含真实 CPA 进程和模拟上游。[浏览器测试](../tests/browser.py) 使用合成数据。上面的完整规模压测与 OAuth 故障实验是历史专项验证，常规测试不会自动重跑全部场景。
 - SDK 依赖为 v8.1.33，v0.3.1 的实测宿主为 8.1.37。升级先确认原生插件 ABI v2 支持，再核对已注册、实际生效、版本和模拟上游峰值。仅检查进程存活可能漏掉注册失败。替换动态库会清空内存统计。

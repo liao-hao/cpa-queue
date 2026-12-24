@@ -16,15 +16,31 @@ type hostCalls interface {
 
 type authList struct {
 	Files []struct {
-		ID       string `json:"id"`
-		Email    string `json:"email"`
-		Disabled bool   `json:"disabled"`
+		ID          string `json:"id"`
+		Email       string `json:"email"`
+		Provider    string `json:"provider"`
+		AccountType string `json:"account_type"`
+		Disabled    bool   `json:"disabled"`
 	} `json:"files"`
 }
 
 type credential struct {
-	Code  string `json:"code"`
-	Email string `json:"email,omitempty"`
+	Code     string `json:"code"`
+	Email    string `json:"email,omitempty"`
+	Provider string `json:"provider,omitempty"`
+	Kind     string `json:"kind,omitempty"`
+}
+
+// Custom providers can have arbitrary names. Only expose known display names.
+var providerNames = map[string]string{
+	"codex":                "Codex",
+	"gemini":               "Gemini",
+	"gemini-interactions":  "Gemini Interactions",
+	"claude":               "Claude",
+	"openai":               "OpenAI",
+	"openai-compatibility": "OpenAI Compatible",
+	"antigravity":          "Antigravity",
+	"google-ultra":         "Google Ultra",
 }
 
 func directory(host hostCalls) ([]byte, error) {
@@ -37,7 +53,15 @@ func directory(host hostCalls) ([]byte, error) {
 		if f.Disabled || f.ID == "" {
 			continue
 		}
-		item := credential{Code: authKey(f.ID).code()}
+		item := credential{
+			Code:     authKey(f.ID).code(),
+			Provider: providerNames[strings.ToLower(strings.TrimSpace(f.Provider))],
+		}
+		// The sibling "account" field can contain a raw API key.
+		switch f.AccountType {
+		case "api_key", "oauth":
+			item.Kind = f.AccountType
+		}
 		// Never guess a mailbox from a file name, API key or account ID.
 		email := strings.TrimSpace(f.Email)
 		if len(email) > 0 && len(email) <= 254 && !secretLike(email) {

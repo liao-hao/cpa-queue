@@ -735,7 +735,11 @@
         const email = typeof item.email === "string" ? item.email : "";
         if (email && seen.has(email)) duplicates.add(email);
         if (email) seen.add(email);
-        directory.set(item.code, email);
+        directory.set(item.code, {
+          email,
+          provider: item.provider,
+          kind: item.kind,
+        });
       }
       nextDirectoryRefresh = performance.now() + 120000;
       renderAccounts(state);
@@ -751,10 +755,20 @@
     }
   }
   function accountName(code) {
-    const email = directory.get(code);
-    if (!email) return code;
-    if (masked) return email.slice(0, 1) + "***@*** · " + code.slice(-4);
-    return duplicates.has(email) ? email + " · " + code.slice(-4) : email;
+    const item = directory.get(code);
+    if (!item) return code;
+    const { email, provider, kind } = item;
+    const parts = [];
+    if (provider) parts.push(provider);
+    if (kind === "api_key") parts.push("API Key");
+    if (!email && kind === "oauth") parts.push("OAuth");
+    if (!email) parts.push(code);
+    else if (masked) parts.push(email.slice(0, 1) + "***@***", code.slice(-4));
+    else {
+      parts.push(email);
+      if (duplicates.has(email)) parts.push(code.slice(-4));
+    }
+    return parts.join(" · ");
   }
   $("maskEmail").onclick = () => {
     masked = !masked;
@@ -774,7 +788,7 @@
     );
     let total = accounts.length,
       withEmail = false;
-    for (const [code, email] of directory) {
+    for (const [code, { email }] of directory) {
       if (email) withEmail = true;
       if (known.has(code)) continue;
       total++;
@@ -799,7 +813,7 @@
       const row = element("div", undefined, "accountRow");
       const name = element("span", accountName(a.code), "accountName");
       name.title = name.textContent;
-      if (!directory.get(a.code)) name.classList.add("mono");
+      if (!directory.get(a.code)?.email) name.classList.add("mono");
       const count = element("span", undefined, "accountUsage");
       count.append(
         element("b", a.running),
@@ -873,6 +887,7 @@
         const account = element(
           "td",
           r.account ? accountName(r.account) : t("unknownAccount"),
+          "accountCell",
         );
         if (r.account) account.title = account.textContent;
         tr.append(account);

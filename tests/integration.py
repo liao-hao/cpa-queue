@@ -176,6 +176,7 @@ async def run(base, stack, extra=None, *, two_accounts=False):
         stderr=subprocess.DEVNULL,
     )
     client, mgmt = secrets.token_hex(20), secrets.token_hex(20)
+    gemini_key = secrets.token_hex(20)
     code = hashlib.sha256(
         b"cli-proxy-api:caller-scope:v1\0" + client.encode()
     ).hexdigest()[:12]
@@ -199,6 +200,14 @@ async def run(base, stack, extra=None, *, two_accounts=False):
             "retry": {"request-retry": 0},
         },
         "api-keys": {
+            "gemini": [
+                {
+                    "name": "mock-gemini",
+                    "base-url": f"http://{HOST}:{up}",
+                    "models": [{"name": "gemini-test"}],
+                    "keys": [{"api-key": gemini_key}],
+                }
+            ],
             "codex": [
                 {
                     "name": "mock",
@@ -269,6 +278,7 @@ async def run(base, stack, extra=None, *, two_accounts=False):
             raw = await r.text()
             assert client not in raw and mgmt not in raw and "private-prompt" not in raw
             assert all(k not in raw for k in upstream.keys)
+            assert gemini_key not in raw
             assert fixture["email"] not in raw and fixture["access_token"] not in raw
             return json.loads(raw)
 
@@ -329,6 +339,7 @@ async def run(base, stack, extra=None, *, two_accounts=False):
             for x in [
                 client,
                 mgmt,
+                gemini_key,
                 fixture["access_token"],
                 "fixture.json",
                 "synthetic-account",
@@ -337,15 +348,21 @@ async def run(base, stack, extra=None, *, two_accounts=False):
         )
         accounts = json.loads(raw)["accounts"]
         assert all(
-            set(a) <= {"code", "email"} and len(a["code"]) == 12 for a in accounts
+            set(a) <= {"code", "email", "provider", "kind"} and len(a["code"]) == 12
+            for a in accounts
         )
         expected = hashlib.sha256(b"cpa-queue:account:v1\x00fixture.json").hexdigest()[
             :12
         ]
-        assert {"code": expected, "email": fixture["email"]} in accounts, (
-            "missing OAuth email",
-            len(accounts),
-        )
+        assert {
+            "code": expected,
+            "email": fixture["email"],
+            "provider": "Codex",
+            "kind": "oauth",
+        } in accounts
+        gemini = [a for a in accounts if a.get("provider") == "Gemini"]
+        assert len(gemini) == 1 and gemini[0].get("kind") == "api_key"
+        assert "email" not in gemini[0]
         codes = {a["code"] for a in accounts}
     async with c.get(url + "/v0/management/plugins", headers=auth) as r:
         listing = await r.json()

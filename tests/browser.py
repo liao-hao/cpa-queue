@@ -15,8 +15,14 @@ STATUS = "/v0/management/cpa-queue/status"
 DIRECTORY = "/v0/management/cpa-queue/accounts"
 MAIL = {
     "accounts": [
-        {"code": "55d012bbc53e", "email": "studio@example.com"},
-        {"code": "350cc102cd23", "email": "research@example.org"},
+        {
+            "code": "55d012bbc53e",
+            "email": "studio@example.com",
+            "provider": "Codex",
+            "kind": "oauth",
+        },
+        {"code": "350cc102cd23", "email": "research@example.org", "provider": "Codex"},
+        {"code": "123456789abc", "provider": "Gemini", "kind": "api_key"},
     ]
 }
 CONFIG = "/v0/management/plugins/cpa-queue/config"
@@ -85,7 +91,9 @@ def snapshot():
         }
         for i in range(19)
     ]
-    recent[2].update(waitMs=5000, outcome="timeout")
+    recent[2].update(
+        account="123456789abc", model="gemini-test", waitMs=5000, outcome="timeout"
+    )
     recent[6].update(waitMs=0, outcome="full")
     return {
         "version": "0.3.1",
@@ -327,11 +335,15 @@ async def test():
         await page.click("#enter")
         await page.locator("#dashboard").wait_for()
         await fit()
-        assert await page.locator("#accountRows .accountRow").count() == 2
         await page.locator("#maskEmail").wait_for()
-        assert (
-            "studio@example.com" in await page.locator("#items tr").first.inner_text()
-        )
+        gemini = "Gemini · API Key · 123456789abc"
+        codex = "Codex · studio@example.com"
+        assert await page.locator("#accountRows .accountName").all_text_contents() == [
+            codex,
+            "Codex · research@example.org",
+            gemini,
+        ]
+        assert codex in await page.locator("#items tr").first.inner_text()
         assert await page.locator("#maskEmail").inner_text() == "脱敏"
         await shot("dashboard")
         await page.click("#settings")
@@ -351,6 +363,7 @@ async def test():
         await page.locator("#plotArea").press("ArrowLeft")
         assert await page.locator("#tip").is_visible()
         await page.click('[data-view="recent"]')
+        assert gemini in await page.locator("#items").inner_text()
         await page.click("#next")
         assert await page.locator("#items tr").count() == 9
         await page.click("#prev")
@@ -382,7 +395,9 @@ async def test():
         for section in ("queue", "active", "recent"):
             await page.click(f'[data-view="{section}"]')
             assert "@example." not in await page.content()
-            assert "***@***" in await page.locator("#items").inner_text()
+            assert "Codex · s***@*** · c53e" in await page.locator("#items").inner_text()
+        assert gemini in await page.locator("#accountRows").inner_text()
+        assert gemini in await page.locator("#items").inner_text()
         await page.click("#maskEmail")
         assert "studio@example.com" in await page.locator("#items").inner_text()
         assert len(directories) == 1
