@@ -176,11 +176,11 @@ func TestPrivateSnapshots(t *testing.T) {
 	}
 	g.reload([]byte("caller_aliases: {abababababab: 'demo'}"))
 	g.acquire("secret-request-id", modelLabel("model-v1"), callerCode(scope))
-	page, err := g.serve("GET", resourcePath)
+	page, err := g.serve("GET", resourcePath, nil)
 	if err != nil || page.StatusCode != 200 || !strings.Contains(page.Headers.Get("Content-Security-Policy"), "sha256-") {
 		t.Fatal("public shell")
 	}
-	status, err := g.serve("GET", statusPath)
+	status, err := g.serve("GET", statusPath, nil)
 	if err != nil || status.StatusCode != 200 || !json.Valid(status.Body) {
 		t.Fatal("invalid status")
 	}
@@ -188,7 +188,7 @@ func TestPrivateSnapshots(t *testing.T) {
 		t.Fatal("unexpected contents")
 	}
 	for _, path := range []string{resourcePath + "/status", "/v0/resource/plugins/cpa-queue/status", "/status"} {
-		if r, _ := g.serve("GET", path); r.StatusCode != 404 {
+		if r, _ := g.serve("GET", path, nil); r.StatusCode != 404 {
 			t.Fatal("public data alias")
 		}
 	}

@@ -12,6 +12,23 @@
     show(id, !!value);
   };
   const zh = {
+    accounts: "上游账号",
+    account: "账号",
+    perAccount: "每个账号最多 {0} 路",
+    accountLimit: "单账号并发上限",
+    off: "单账号不限",
+    queueCount: "排队 {0}",
+    peakCount: "今日峰值 {0}",
+    maskEmail: "脱敏",
+    showEmail: "取消脱敏",
+    unknownAccount: "待分配",
+    unassigned: "{0} 个等待分配",
+    moreAccounts: "查看全部 {0} 个账号",
+    fewerAccounts: "收起",
+    noAccounts: "暂无可用账号",
+    hostSession: "CPAMP 已登录",
+    sessionEnded: "面板登录已失效，请重新登录 CPAMP。",
+    globalLimit: "全局并发上限",
     subtitle: "并发管理",
     settings: "队列设置",
     signout: "锁定面板",
@@ -63,12 +80,15 @@
     waitLength: "等待时长",
     timeoutEvent: "等待超时",
     full: "直接拒绝",
+    unavailable: "无法确认账号",
+    unavailableCount: " · 未确认账号 {0}",
+    connectingRetry: "暂时未能读取队列，正在通过 CPAMP 重新连接…",
     canceled: "已取消",
     emptyActive: "当前没有执行中的请求",
     emptyQueue: "当前没有排队请求",
     emptyRecent: "暂无排队或拒绝记录",
     infoActive: "空闲 WebSocket 连接不计入并发。",
-    infoQueue: "按进入队列的先后顺序放行。",
+    infoQueue: "有可用名额的请求按先后顺序放行。",
     infoRecent: "保留最近 50 条记录，重启后清除。",
     unknown: "未识别",
     prev: "上一页",
@@ -77,8 +97,8 @@
     interval: "每 2 秒刷新",
     zone: "统计时区",
     scope:
-      "同一进程的 HTTP 和 WebSocket 请求共用这些名额。调低上限不会中断已放行的请求。",
-    concurrency: "并发上限",
+      "HTTP 和 WebSocket 共享名额。每份上游凭据单独计数，单账号上限填 0 可关闭。调低上限不打断正在执行的请求。",
+
     capacity: "排队上限",
     limitsHint:
       "排队上限或等待时间设为 0 时，超额请求立即返回 429。修改时区会重置今日统计。",
@@ -113,6 +133,23 @@
     timeZoneWarning: "时区无效",
   };
   const en = {
+    accounts: "Upstream accounts",
+    account: "Account",
+    perAccount: "{0} per account",
+    accountLimit: "Per-account limit",
+    off: "No per-account limit",
+    queueCount: "{0} waiting",
+    peakCount: "Peak today {0}",
+    maskEmail: "Mask emails",
+    showEmail: "Show emails",
+    unknownAccount: "Unassigned",
+    unassigned: "{0} unassigned",
+    moreAccounts: "Show all {0} accounts",
+    fewerAccounts: "Show fewer",
+    noAccounts: "No accounts available.",
+    hostSession: "Connected via CPAMP",
+    sessionEnded: "The panel session expired. Sign in to CPAMP again.",
+    globalLimit: "Global limit",
     subtitle: "Concurrency",
     settings: "Queue settings",
     signout: "Lock dashboard",
@@ -165,12 +202,15 @@
     waitLength: "Wait",
     timeoutEvent: "Timed out",
     full: "Rejected",
+    unavailable: "Account unavailable",
+    unavailableCount: " · Unverified {0}",
+    connectingRetry: "Unable to read the queue. Reconnecting via CPAMP…",
     canceled: "Canceled",
     emptyActive: "No requests running",
     emptyQueue: "No requests waiting",
     emptyRecent: "No queue events or rejections yet",
     infoActive: "Idle WebSocket connections do not consume slots.",
-    infoQueue: "Requests are admitted in arrival order.",
+    infoQueue: "Eligible requests are admitted in arrival order.",
     infoRecent: "Last 50 events. Cleared on restart.",
     unknown: "Unknown",
     prev: "Previous page",
@@ -179,8 +219,8 @@
     interval: "2s refresh",
     zone: "Stats time zone",
     scope:
-      "HTTP and WebSocket requests share one pool per process. Decreasing the limit leaves running requests alone.",
-    concurrency: "Concurrency limit",
+      "HTTP and WebSocket share capacity. Each upstream credential counts separately. Use 0 to disable its limit. Lowering a limit leaves running requests alone.",
+
     capacity: "Queue capacity",
     limitsHint:
       "Set capacity or wait to zero to reject excess requests immediately with 429. Changing the time zone resets today’s counters.",
@@ -219,6 +259,8 @@
   let lang = navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
   const t = (key, ...args) =>
     (lang === "zh" ? zh : en)[key].replace(/\{(\d+)\}/g, (_, n) => args[n]);
+  let bridge = null,
+    accountsExpanded = false;
   let key = "",
     plus = false,
     detected = false,
@@ -237,6 +279,7 @@
     saving = false;
   let fmt, fmtZone;
   const api = "/v0/management/cpa-queue/status",
+    directoryPath = "/v0/management/cpa-queue/accounts",
     configPath = "/v0/management/plugins/cpa-queue/config";
   const secure = location.protocol === "https:";
   const title = (el, label) => {
@@ -302,7 +345,45 @@
     lang = lang === "zh" ? "en" : "zh";
     labels();
   };
+  // The parent authorizes narrowly scoped calls. Do not read a parent
+  // store, persist an admin key or accept a credential supplied in the URL.
+  function currentHost() {
+    if (window.parent === window) return null;
+    try {
+      if (window.parent.location.origin !== location.origin) return null;
+      const host = window.parent.__CPAMP_PLUGIN_HOST__;
+      if (host?.version !== 1 || typeof host.request !== "function")
+        return null;
+      const ctx = host.getBridgeContext(window);
+      if (
+        ctx?.pluginId !== "cpa-queue" ||
+        ctx.mode !== "full-web" ||
+        !ctx.capabilities?.includes("host-request") ||
+        !ctx.capabilities.includes("plugin-routes")
+      )
+        return null;
+      return host;
+    } catch {
+      return null;
+    }
+  }
+  const authorized = () => Boolean(bridge || key);
   async function identify() {
+    const generation = session;
+    if (parent !== window) {
+      // React may attach the host just after the frame document is ready.
+      for (const delay of [0, 40, 100, 200, 400, 800]) {
+        if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
+        if (generation !== session) return;
+        bridge = currentHost();
+        if (bridge) {
+          plus = detected = true;
+          labels();
+          await update();
+          return;
+        }
+      }
+    }
     try {
       const r = await fetch("/health", {
         cache: "no-store",
@@ -312,7 +393,10 @@
       });
       plus = r.ok && (await r.json()).service === "cpa-manager-plus";
     } catch {}
+    if (generation !== session) return;
     detected = true;
+    show("connecting", false);
+    show("signin", true);
     labels();
   }
   function notify(msg) {
@@ -321,19 +405,54 @@
     toastTimer = setTimeout(() => show("toast", false), 3500);
   }
   async function request(path, options = {}) {
-    if (!key) throw new Error("badKey");
-    const r = await fetch(path, {
-      cache: "no-store",
-      redirect: "error",
-      credentials: "omit",
-      mode: "same-origin",
-      headers: {
-        Authorization: "Bearer " + key,
-        ...(options.body ? { "Content-Type": "application/json" } : {}),
-      },
-      signal: AbortSignal.timeout(10000),
-      ...options,
-    });
+    if (!authorized()) throw new Error("badKey");
+    if (path !== api && path !== configPath && path !== directoryPath)
+      throw new Error("failure");
+    const host = bridge;
+    let r;
+    if (host) {
+      const check = () => {
+        if (bridge !== host || currentHost() !== host)
+          throw new Error("sessionEnded");
+      };
+      check();
+      const request =
+        path === configPath ? { target: "config" } : { target: "route", path };
+      request.method = options.method || "GET";
+      request.timeoutMs = 9500;
+      if (options.body !== undefined) {
+        request.body = options.body;
+        request.headers = { "Content-Type": "application/json" };
+      }
+      if (options.signal?.aborted) throw options.signal.reason;
+      try {
+        r = await host.request(window, request);
+      } catch (e) {
+        check();
+        if (
+          e?.code === "unauthorized_caller" ||
+          e?.code === "bridge_unavailable"
+        )
+          throw new Error("sessionEnded");
+        throw new Error("failure");
+      }
+      check();
+      if (options.signal?.aborted) throw options.signal.reason;
+      if (r.status === 401 || r.status === 403) throw new Error("sessionEnded");
+    } else {
+      r = await fetch(path, {
+        cache: "no-store",
+        redirect: "error",
+        credentials: "omit",
+        mode: "same-origin",
+        headers: {
+          Authorization: "Bearer " + key,
+          ...(options.body ? { "Content-Type": "application/json" } : {}),
+        },
+        signal: AbortSignal.timeout(10000),
+        ...options,
+      });
+    }
     if (!r.ok)
       throw new Error(
         {
@@ -345,7 +464,7 @@
         }[r.status] || "failure",
       );
     if (options.method === "PATCH") return;
-    const obj = await r.json();
+    const obj = host ? JSON.parse(r.body) : await r.json();
     if (
       path === api &&
       (!Array.isArray(obj.series) || !Array.isArray(obj.active) || !obj.daily)
@@ -356,6 +475,7 @@
   const reason = (e) =>
     [
       "badKey",
+      "sessionEnded",
       "missing",
       "limited",
       "invalid",
@@ -372,8 +492,22 @@
     controller?.abort();
     controller = null;
     key = "";
+    bridge = null;
+    accountsExpanded = false;
     state = null;
+    show("connecting", false);
+    show("accountPanel", false);
+    $("accountRows").replaceChildren();
+    directory.clear();
+    duplicates.clear();
+    nextDirectoryRefresh = 0;
+    show("maskEmail", false);
+    set("unassigned", "");
+    set("accountPolicy", "");
+    set("moreAccounts", "");
     editing = null;
+    saving = false;
+    set("save", t("save"));
     paused = false;
     stale = false;
     $("editor").close();
@@ -402,18 +536,25 @@
   }
   $("signout").onclick = () => lock();
   window.addEventListener("pagehide", () => lock());
+  window.addEventListener("pageshow", (event) => {
+    if (event.persisted && parent !== window) {
+      show("signin", false);
+      show("connecting", true);
+      identify();
+    }
+  });
   function schedule() {
     clearTimeout(timer);
-    if (key && state && !paused && !document.hidden)
+    if (authorized() && (state || bridge) && !paused && !document.hidden)
       timer = setTimeout(update, stale ? 8000 : 2000);
   }
   async function update() {
     const current = session;
-    if (!key || document.hidden || paused || controller) return;
+    if (!authorized() || document.hidden || paused || controller) return;
     controller = new AbortController();
     try {
       // CPAMP validates its own admin key on built-in routes before forwarding.
-      if (!state && plus) {
+      if (!state && plus && !bridge) {
         await request(configPath, {
           signal: AbortSignal.any([
             controller.signal,
@@ -429,19 +570,31 @@
       state = data;
       lastTime = performance.now();
       stale = false;
+      show("connecting", false);
       show("signin", false);
       for (const id of ["live", "refresh", "signout", "settings", "dashboard"])
         show(id, true);
+      show("signout", !bridge);
       render();
+      if (performance.now() >= nextDirectoryRefresh) refreshDirectory();
     } catch (e) {
       if (current !== session) return;
       if (paused && e.name === "AbortError") return;
-      if (!state || e.message === "badKey") {
+      if (
+        e.message === "badKey" ||
+        e.message === "sessionEnded" ||
+        (!state && !bridge)
+      ) {
         lock(reason(e));
         return;
       }
       stale = true;
-      render();
+      if (state) render();
+      else {
+        // A transient network error must not turn into a password prompt.
+        $("connecting").dataset.i = "connectingRetry";
+        set("connecting", t("connectingRetry"));
+      }
     } finally {
       if (current === session) {
         controller = null;
@@ -462,7 +615,7 @@
   };
   document.addEventListener("visibilitychange", () => {
     clearTimeout(timer);
-    if (!document.hidden && key && !paused) update();
+    if (!document.hidden && authorized() && !paused) update();
   });
   $("refresh").onclick = () => {
     paused = !paused;
@@ -506,9 +659,13 @@
         ? t("timeoutLimit") + " " + s.timeoutMs / 1000 + " s"
         : t("disabled"),
     );
-    set("rejected", d.timedOut + d.full);
+    set("rejected", d.timedOut + d.full + (d.unavailable || 0));
     set("rejectUnit", t("unit"));
-    set("reason", t("reason", d.timedOut, d.full));
+    set(
+      "reason",
+      t("reason", d.timedOut, d.full) +
+        (d.unavailable ? t("unavailableCount", d.unavailable) : ""),
+    );
     set("date", d.date);
     ["peak", "admitted", "canceled"].forEach((k) =>
       set(k, d[k].toLocaleString()),
@@ -516,7 +673,14 @@
     set("waited", d.queued.toLocaleString());
     set("avg", d.waitCount ? human(d.waitTotalMs / d.waitCount) : "—");
     set("since", t("since", shortTime(d.since), fmtZone));
-    set("version", "CPA Queue v" + s.version + " · " + t("scopeShort"));
+    set(
+      "version",
+      "CPA Queue v" +
+        s.version +
+        " · " +
+        t("scopeShort") +
+        (bridge ? " · " + t("hostSession") : ""),
+    );
     set(
       "sync",
       t("updated") +
@@ -536,6 +700,7 @@
     set("nActive", active);
     set("nQueue", q);
     set("nRecent", s.recent.length);
+    renderAccounts(s);
     table();
     chart();
   }
@@ -545,6 +710,123 @@
     if (cls) el.className = cls;
     return el;
   }
+  // Emails stay in this view and are never included in config or statistics.
+  // The tab remembers only the display preference across CPAMP menu changes.
+  const directory = new Map(),
+    duplicates = new Set();
+  const maskKey = "cpa-queue.maskEmail";
+  let masked = false,
+    nextDirectoryRefresh = 0;
+  try {
+    masked = sessionStorage.getItem(maskKey) === "1";
+  } catch {}
+  async function refreshDirectory() {
+    const current = session;
+    nextDirectoryRefresh = Infinity;
+    try {
+      const data = await request(directoryPath);
+      if (current !== session) return;
+      if (!Array.isArray(data.accounts)) throw new Error("failure");
+      const seen = new Set();
+      directory.clear();
+      duplicates.clear();
+      for (const item of data.accounts) {
+        if (!/^[a-f0-9]{12}$/.test(item?.code)) continue;
+        const email = typeof item.email === "string" ? item.email : "";
+        if (email && seen.has(email)) duplicates.add(email);
+        if (email) seen.add(email);
+        directory.set(item.code, email);
+      }
+      nextDirectoryRefresh = performance.now() + 120000;
+      renderAccounts(state);
+      table();
+    } catch (e) {
+      if (current !== session) return;
+      if (e.message === "badKey" || e.message === "sessionEnded") {
+        lock(reason(e));
+        return;
+      }
+      // An unavailable list must never interrupt admission or live telemetry.
+      nextDirectoryRefresh = performance.now() + 30000;
+    }
+  }
+  function accountName(code) {
+    const email = directory.get(code);
+    if (!email) return code;
+    if (masked) return email.slice(0, 1) + "***@*** · " + code.slice(-4);
+    return duplicates.has(email) ? email + " · " + code.slice(-4) : email;
+  }
+  $("maskEmail").onclick = () => {
+    masked = !masked;
+    try {
+      if (masked) sessionStorage.setItem(maskKey, "1");
+      else sessionStorage.removeItem(maskKey);
+    } catch {}
+    renderAccounts(state);
+    table();
+  };
+  function renderAccounts(s) {
+    const known = new Map((s.accounts || []).map((a) => [a.code, a]));
+    const accounts = Array.from(known.values());
+    accounts.sort(
+      (a, b) =>
+        Number(!!(b.running || b.waiting)) - Number(!!(a.running || a.waiting)),
+    );
+    let total = accounts.length,
+      withEmail = false;
+    for (const [code, email] of directory) {
+      if (email) withEmail = true;
+      if (known.has(code)) continue;
+      total++;
+      if (accountsExpanded || accounts.length < 6)
+        accounts.push({ code, running: 0, waiting: 0, peak: 0 });
+    }
+    const limit = s.accountLimit || 0;
+    show("accountPanel", Boolean(limit || total));
+    show("maskEmail", withEmail);
+    set("maskEmail", t(masked ? "showEmail" : "maskEmail"));
+    $("maskEmail").setAttribute("aria-pressed", String(masked));
+    set("accountPolicy", limit ? t("perAccount", limit) : t("off"));
+    const unassigned = s.queue.filter((r) => !r.account).length;
+    set("unassigned", unassigned ? t("unassigned", unassigned) : "");
+    show("moreAccounts", total > 6);
+    set(
+      "moreAccounts",
+      accountsExpanded ? t("fewerAccounts") : t("moreAccounts", total),
+    );
+    const nodes = [];
+    for (const a of accountsExpanded ? accounts : accounts.slice(0, 6)) {
+      const row = element("div", undefined, "accountRow");
+      const name = element("span", accountName(a.code), "accountName");
+      name.title = name.textContent;
+      if (!directory.get(a.code)) name.classList.add("mono");
+      const count = element("span", undefined, "accountUsage");
+      count.append(
+        element("b", a.running),
+        document.createTextNode(limit ? " / " + limit : ""),
+      );
+      const track = element("div", undefined, "track");
+      const fill = element("i");
+      fill.style.width =
+        Math.min(100, (100 * a.running) / (limit || s.limit)) + "%";
+      track.append(fill);
+      if (limit && a.running >= limit) row.classList.add("atCapacity");
+      row.append(
+        name,
+        count,
+        track,
+        element("span", t("queueCount", a.waiting), a.waiting ? "amber" : ""),
+        element("span", t("peakCount", a.peak)),
+      );
+      nodes.push(row);
+    }
+    if (!nodes.length) nodes.push(element("small", t("noAccounts")));
+    $("accountRows").replaceChildren(...nodes);
+  }
+  $("moreAccounts").onclick = () => {
+    accountsExpanded = !accountsExpanded;
+    renderAccounts(state);
+  };
   function table() {
     const data = state[view],
       size = 10;
@@ -553,6 +835,10 @@
       queue: ["position", "caller", "model", "wait", "left"],
       recent: ["finished", "caller", "model", "waitLength", "result"],
     };
+    const includeAccounts = Boolean(
+      state.accountLimit || state.accounts?.length || directory.size,
+    );
+    if (includeAccounts) headings[view].splice(3, 0, "account");
     const head = element("tr");
     headings[view].forEach((k) => head.append(element("th", t(k))));
     $("heads").replaceChildren(head);
@@ -583,6 +869,14 @@
         caller.replaceChildren(btn);
       }
       tr.append(caller, element("td", r.model));
+      if (includeAccounts) {
+        const account = element(
+          "td",
+          r.account ? accountName(r.account) : t("unknownAccount"),
+        );
+        if (r.account) account.title = account.textContent;
+        tr.append(account);
+      }
       const a = element("td"),
         b = element("td");
       if (view === "recent") {
@@ -639,6 +933,9 @@
   setInterval(() => {
     if (!paused && !stale) clocks();
   }, 250);
+  setInterval(() => {
+    if (bridge && currentHost() !== bridge) lock(t("sessionEnded"));
+  }, 1500);
   $("prev").onclick = () => {
     page--;
     table();
@@ -866,7 +1163,8 @@
   }
   function configStamp(c) {
     return JSON.stringify([
-      c.max_concurrency,
+      c.max_concurrency ?? 10,
+      c.max_account_concurrency ?? 0,
       c.max_queue,
       c.wait_timeout,
       c.timezone,
@@ -881,6 +1179,7 @@
     $("save").disabled = true;
     $("aliasRows").replaceChildren();
     $("aliases").open = false;
+    $("cfgAccount").value = state.accountLimit || 0;
     $("cfgLimit").value = state.limit;
     $("cfgQueue").value = state.queueLimit;
     $("cfgWait").value = state.timeoutMs / 1000;
@@ -898,31 +1197,35 @@
       ]);
       if (current !== session || opening !== editorSession || !$("editor").open)
         return;
+      $("cfgAccount").value = live.accountLimit || 0;
       $("cfgLimit").value = live.limit;
       $("cfgQueue").value = live.queueLimit;
       $("cfgWait").value = live.timeoutMs / 1000;
       $("cfgZone").value = live.timezone;
       editing = {
         stamp: configStamp(cfg),
-
         aliases: cfg.caller_aliases || {},
       };
       let focus;
       for (const [k, v] of Object.entries(editing.aliases)) {
-        const r = aliasRow(k, v);
-        if (k === focusCode) focus = r;
+        const row = aliasRow(k, v);
+        if (k === focusCode) focus = row;
       }
       if (focusCode) {
         $("aliases").open = true;
-        (focus || aliasRow(focusCode)).children[1].focus();
+        focus ||= aliasRow(focusCode);
       }
       $("config")
         .querySelectorAll("input")
         .forEach((n) => (n.disabled = false));
       $("save").disabled = false;
+      focus?.children[1].focus();
     } catch (e) {
-      if (current === session && opening === editorSession)
-        message("formError", reason(e));
+      if (current === session && opening === editorSession) {
+        if (e.message === "sessionEnded" || e.message === "badKey")
+          lock(reason(e));
+        else message("formError", reason(e));
+      }
     }
   }
   $("settings").onclick = () => openSettings();
@@ -943,6 +1246,7 @@
     message("formError", "");
     try {
       const limit = Number($("cfgLimit").value),
+        accountLimit = Number($("cfgAccount").value),
         queue = Number($("cfgQueue").value),
         wait = Math.round(Number($("cfgWait").value) * 1000);
       const timezone = $("cfgZone").value.trim();
@@ -953,27 +1257,34 @@
       } catch {
         throw new Error("timeZoneWarning");
       }
-      const aliases = {};
-      for (const row of $("aliasRows").children) {
-        const id = row.children[0].value.trim(),
-          label = row.children[1].value.trim();
-        if (!id && !label) continue;
-        if (
-          !/^[0-9a-f]{12}$/.test(id) ||
-          !label ||
-          id in aliases ||
-          /sk-|bearer |^eyj|ghp_|github_pat_/i.test(label)
-        ) {
-          $("aliases").open = true;
-          throw new Error("badAliases");
+      function readLabels() {
+        const aliases = {};
+        for (const row of $("aliasRows").children) {
+          const id = row.children[0].value.trim(),
+            label = row.children[1].value.trim();
+          if (!id && !label) continue;
+          if (
+            !/^[0-9a-f]{12}$/.test(id) ||
+            !label ||
+            id in aliases ||
+            /sk-|bearer |^eyj|ghp_|github_pat_/i.test(label) ||
+            /[\x00-\x1F\x7F]/.test(label)
+          ) {
+            $("aliases").open = true;
+            throw new Error("badAliases");
+          }
+          aliases[id] = label;
         }
-        aliases[id] = label;
+        if (Object.keys(aliases).length > 4096) throw new Error("badAliases");
+        return aliases;
       }
+      const aliases = readLabels();
       const fresh = await request(configPath);
       if (current !== session) return;
       if (configStamp(fresh) !== editing.stamp) throw new Error("conflict");
       const patch = {
         max_concurrency: limit,
+        max_account_concurrency: accountLimit,
         max_queue: queue,
         wait_timeout: wait + "ms",
         timezone,
@@ -990,6 +1301,7 @@
         const s = await request(api);
         if (
           s.limit === limit &&
+          s.accountLimit === accountLimit &&
           s.queueLimit === queue &&
           s.timeoutMs === wait &&
           s.timezone === timezone &&
@@ -1011,11 +1323,17 @@
       }
       throw new Error("pending");
     } catch (e) {
-      message("formError", reason(e));
+      if (current === session) {
+        if (e.message === "sessionEnded" || e.message === "badKey")
+          lock(reason(e));
+        else message("formError", reason(e));
+      }
     } finally {
-      saving = false;
-      $("save").disabled = false;
-      set("save", t("save"));
+      if (current === session) {
+        saving = false;
+        $("save").disabled = false;
+        set("save", t("save"));
+      }
     }
   };
   const scheme = window.matchMedia("(prefers-color-scheme: dark)");

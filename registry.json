@@ -4,7 +4,7 @@
     {
       "id": "cpa-queue",
       "name": "CPA Queue · Concurrency Limiter",
-      "description": "Limit concurrent Codex WebSocket turns and HTTP requests in one CLIProxyAPI process. Queue bursts in FIFO order, set a wait timeout and monitor live traffic in CPAMP.",
+      "description": "Global and per-account concurrency limits for Codex WebSocket turns and HTTP requests in CLIProxyAPI. FIFO queue, wait timeout and live CPAMP dashboard.",
       "author": "liao-hao",
       "repository": "https://github.com/liao-hao/cpa-queue",
       "homepage": "https://github.com/liao-hao/cpa-queue",
@@ -19,16 +19,18 @@
         "并发限制",
         "请求排队",
         "队列监控",
-        "限流"
+        "限流",
+        "Per-account",
+        "单账号并发"
       ],
       "locales": {
         "zh-CN": {
           "name": "CPA Queue 并发限制与请求排队",
-          "description": "为 CLIProxyAPI 单实例设置全局并发上限。Codex WebSocket 每轮生成与 HTTP 请求共享名额，空闲连接不占用。支持先进先出排队、等待超时、429 限流、CPAMP 实时监控与在线调参。"
+          "description": "为 CLIProxyAPI 设置全局和单账号并发上限。Codex WebSocket 每轮生成与 HTTP 请求共享名额，支持粘性会话、请求排队、等待超时、429 限流、CPAMP 监控和在线调参。"
         },
         "zh-Hant": {
           "name": "CPA Queue 並行限制與請求排隊",
-          "description": "限制單一 CLIProxyAPI 執行個體同時處理的 Codex WebSocket 與 HTTP 請求。支援先進先出佇列、等候逾時、429 限流和 CPAMP 即時監控。"
+          "description": "為 CLIProxyAPI 設定全域和單一帳號的並行上限。支援 Codex WebSocket、HTTP、工作階段親和性、請求排隊、等候逾時、429 限流和 CPAMP 即時監控。"
         }
       }
     }

@@ -20,6 +20,8 @@ python3 tests/browser.py
 
 Set `CHROME_CHANNEL=chrome` to use installed Chrome (the default) or install Chromium with `python3 -m playwright install chromium` and set `CHROME_CHANNEL=` to use that build. Set `SCREENSHOTS=docs` to regenerate the screenshots from synthetic fixtures.
 
+The integration test covers two different priorities, sticky WebSocket reconnects, spare capacity, configuration changes and the account list. Browser tests simulate both standalone sign-in and the host request bridge. The [optional CPAMP 1.14.14 adapter](integrations/cpamp-v1/README.md) has its own host permission tests. A manager rebuild is only needed for that integration.
+
 Use `gofmt` for Go. Keep the UI self-contained, use the authenticated management route for live data, and never expose secrets on public resources. Include tests for changes to queue lifetimes, admission, cancellation or settings.
 
 ## Release checklist
@@ -27,4 +29,4 @@ Use `gofmt` for Go. Keep the UI self-contained, use the authenticated management
 1. Update the version in `main.go`, documentation and UI fixtures. Run the unit, integration and browser tests.
 2. Run `scripts/build.sh` on each target or specify `GOOS`, `GOARCH` and an appropriate cross compiler in `CC`. Build both amd64 and arm64 for Linux, macOS and Windows. For Windows ARM64, use an ARM64-targeting C compiler such as llvm-mingw or a Zig wrapper targeting `aarch64-windows-gnu`. Keep each resulting library in `bin/<goos>_<goarch>/`.
 3. Run `python3 scripts/package.py`. Verify the six ZIPs and `dist/checksums.txt` against the [store requirements](https://github.com/router-for-me/CLIProxyAPI-Plugins-Store). Confirm the extracted artifacts load on the platforms being tested.
-4. Publish a dotted numeric tag starting with `v` and attach only the versioned ZIPs and checksum file. Keep `registry.json` aligned with the public catalog and describe testing limits in the release notes.
+4. Publish a dotted numeric tag starting with `v` and attach only the versioned ZIPs and checksum file. Keep the ID and repository in `registry.json` aligned with the public catalog and describe testing limits in the release notes.

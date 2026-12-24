@@ -2,23 +2,38 @@
 
 [简体中文](README.md) · [Download](https://github.com/liao-hao/cpa-queue/releases/latest) · [Issues](https://github.com/liao-hao/cpa-queue/issues) · [Contributing](CONTRIBUTING.md)
 
-**A per-process concurrency limiter and FIFO request queue for CLIProxyAPI (CPA).** A Codex WebSocket turn occupies a slot while it runs. Idle sockets consume no slots. HTTP, SSE and WebSocket requests share the same pool. The bilingual dashboard works inside CPA Manager Plus (CPAMP).
+**A global and per-account concurrency limiter with a FIFO request queue for CLIProxyAPI (CPA).** A Codex WebSocket turn occupies a slot while it runs. Idle sockets consume no slots. HTTP, SSE and WebSocket requests share the same pool. The bilingual dashboard works inside CPA Manager Plus (CPAMP).
 
 ![CPA Queue dashboard with simulated activity, request wait times and concurrency history](docs/dashboard-en.png)
 
-[Dark mode and queue history](docs/history.png) · [Mobile view](docs/mobile.png). All screenshots use synthetic data.
+[Settings](docs/settings.png) · [Dark mode and queue history](docs/history.png) · [Mobile view](docs/mobile.png). All screenshots use synthetic data.
 
 ## How it works
 
 With the defaults, a burst of 25 requests starts 10 immediately, queues 10, and rejects the remaining 5 with 429. Each free slot goes to the oldest waiter. A queued request expires after 5 seconds. This deadline applies only to time spent waiting. It never cuts off a running generation.
 
-One CPA process has one admission pool across all callers, credentials and models. Admission runs before upstream credential selection. Each replica counts separately. There are no per-account limits, RPM, TPM, quota controls or distributed coordination. Upstream policies and limits still apply.
+## Two-account example
+
+Open **Queue settings** and set the global limit to `20` and the per-account limit to `10`. Assume a queue capacity of `10`, a wait limit of `15` seconds and one credential for each account A and B.
+
+| Scenario | Result |
+|---|---|
+| 20 fresh sessions for a model on both accounts | Up to 10 on A and 10 on B if CPA can distribute the sessions |
+| 20 turns already bound to A | 10 run and 10 wait for A. Eligible new requests can still use B. |
+| A is the only credential eligible for the model | At most 10 run. B receives none. |
+| CPA retries on B after an upstream error | The plugin releases A and checks B, using any remaining wait time if B is full. |
+
+CPA controls eligibility, priorities, weights, session affinity and failure recovery. For new or replacement Codex bindings, the plugin can suggest a free candidate when the preferred one is full. Ties among available peers stay with CPA. The plugin checks the actual credential again before each attempt. Without affinity or a usable session ID, or with many sessions bound to one account, some capacity can remain unused.
+
+The oldest eligible waiter goes first. Both limits share one queue and one wait budget. A full queue or timeout returns 429 and a WebSocket may close. With per-account limiting enabled, missing request or credential information also causes a rejection, counted separately.
+
+**Each CPA process counts each upstream credential independently.** Multiple credentials for the same account, replicas and direct traffic do not share counters. Upstream rate limits, quotas and terms still apply.
 
 ## Install
 
 Use a CLIProxyAPI build with native ABI v2 plugin support. Avoid the `no-plugin` binaries. Native libraries run in the host process, so verify the publisher and release before installing.
 
-**Plugin store.** Search for `cpa-queue`, `CPA Queue`, `concurrency`, or `FIFO queue`. If the default catalog does not list it yet, append this [registry](https://raw.githubusercontent.com/liao-hao/cpa-queue/main/registry.json) to your existing store sources and refresh. Verify the repository is `liao-hao/cpa-queue` before enabling the plugin.
+**[Plugin store](https://github.com/router-for-me/CLIProxyAPI-Plugins-Store/pull/502)** · Search for `cpa-queue`, `CPA Queue`, `concurrency`, or `FIFO queue`. For a custom catalog, append this [registry](https://raw.githubusercontent.com/liao-hao/cpa-queue/main/registry.json) to your existing store sources and refresh. Verify the repository is `liao-hao/cpa-queue` before enabling the plugin.
 
 ```yaml
 plugins:
@@ -49,6 +64,7 @@ plugins:
             enabled: true
             priority: 100
             max_concurrency: 10
+            max_account_concurrency: 0
             max_queue: 10
             wait_timeout: 5s
             timezone: UTC
@@ -57,6 +73,7 @@ plugins:
 | Field | Default | Meaning |
 |---|---|---|
 | `max_concurrency` | `10` | Concurrent executions, 1 to 1000 |
+| `max_account_concurrency` | `0` | Off at 0. Set 1 to 1000 for a limit per upstream credential. |
 | `max_queue` | `10` | Waiting requests, 0 to 1000 |
 | `wait_timeout` | `5s` | From 0 to 30 seconds in whole milliseconds, e.g. `500ms` |
 | `timezone` | `UTC` | IANA time zone for daily rollovers. Changing it resets the daily counters. |
@@ -66,17 +83,22 @@ Set either queue capacity or wait timeout to zero to reject excess demand immedi
 
 ## Monitor and tune
 
-Open **并发队列 · Queue** in the CPAMP sidebar or plugin manager. Enter the **CPAMP admin key** in full manager mode. For standalone CPA, use HTTPS to open `/v0/resource/plugins/cpa-queue/dashboard` and enter the CPA management key. Protect management access with HTTPS and appropriate network controls.
+Open **并发队列 · Queue** in the CPAMP sidebar or plugin manager.
 
+- A same-origin full CPAMP host with the plugin request bridge can reuse your manager login until sign-out. Stock CPAMP 1.14.14 needs the [optional host adapter](integrations/cpamp-v1/README.md) for this. Installing the plugin alone leaves the host panel untouched.
+- Without the bridge, enter the **CPAMP admin key** in full manager mode. For standalone CPA, use HTTPS to open `/v0/resource/plugins/cpa-queue/dashboard` and enter the CPA management key. Protect management access with HTTPS and appropriate network controls.
+
+- Each credential shows its running, waiting and peak counts. The default name is its email. **Mask emails** hides addresses in both the account list and request tables. **Show emails** restores them. The current tab remembers the toggle. Credentials without an email use a short ID. Duplicate emails get an ID suffix.
 - The dashboard refreshes every two seconds while visible. Pause updates at any time. Inspect five-second peaks over the last 5, 15 or 30 minutes.
 - View running and queued requests, including model, elapsed time and time left to wait. Select a caller to edit its label. IDs abbreviate CPA's opaque caller scope. Keep secrets out of labels. Plugin labels are independent of CPAMP usage aliases.
 - The last 50 queue outcomes and immediate rejections stay in memory. Average wait covers admitted waiters only. Daily stats start at midnight or plugin startup, whichever came later. Restarting or replacing the library clears history.
-- The public resource is a static UI. Runtime data comes from authenticated `GET /v0/management/cpa-queue/status`. Settings use CPA's built-in `PATCH /v0/management/plugins/cpa-queue/config`. The page keeps the key in memory, never reads the parent app's credentials and uses no third-party scripts. The plugin opts out of request bodies and does not log prompts, raw keys or request headers.
+- The public page is a static UI. Authenticated `GET /v0/management/cpa-queue/status` returns counters and short IDs. A separate management route, `GET /v0/management/cpa-queue/accounts`, returns IDs and available emails. The visible dashboard refreshes this mapping approximately every two minutes while polling. Masking affects display only. Authorized administrators can still retrieve the email list. The plugin keeps addresses out of configuration, statistics and browser storage.
+- Settings use CPA’s built-in `PATCH /v0/management/plugins/cpa-queue/config`. The page keeps a manually entered key in memory, never reads the parent app’s credentials and uses no external scripts. The plugin opts out of request bodies and does not log prompts, raw keys or headers.
 - Reverse proxies should forward both `/v0/resource/plugins/` and `/v0/management/` to the same management service. Invalid settings show a warning and retain the last good configuration, or defaults on first start.
 
 ## Compatibility and support
 
-Tested with CLIProxyAPI 8.1.33 and 8.1.35 and the CPAMP 1.14.14 UI. Linux amd64 and macOS arm64 were runtime-tested. Other packages are cross-builds. The plugin requires no additional server, database or Redis. CPA can continue accepting traffic after a plugin load or callback failure. Check registration and verify limits with a local test upstream after upgrades. Clients may retry 429 responses or reconnect their WebSockets.
+v0.3.1 was tested with CLIProxyAPI 8.1.37 on Linux amd64 and macOS arm64. Local upstreams exercised two-credential admission, sticky WebSocket reconnects, mixed HTTP/WS traffic, timeouts and live configuration. The optional CPAMP 1.14.14 host adapter was tested in Chrome. The other four packages are cross-builds. The plugin requires no additional server, database or Redis. CPA can continue accepting traffic after a plugin load or callback failure. Check registration and verify limits with a local test upstream after upgrades. Clients may retry 429 responses or reconnect their WebSockets.
 
 Stars, [issues](https://github.com/liao-hao/cpa-queue/issues) and pull requests are welcome. Remove credentials and real prompt content from reports.
 

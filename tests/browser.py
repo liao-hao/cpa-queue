@@ -12,6 +12,13 @@ ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
 PAGE = "https://queue.example.invalid/v0/resource/plugins/cpa-queue/dashboard"
 STATUS = "/v0/management/cpa-queue/status"
+DIRECTORY = "/v0/management/cpa-queue/accounts"
+MAIL = {
+    "accounts": [
+        {"code": "55d012bbc53e", "email": "studio@example.com"},
+        {"code": "350cc102cd23", "email": "research@example.org"},
+    ]
+}
 CONFIG = "/v0/management/plugins/cpa-queue/config"
 
 
@@ -61,13 +68,17 @@ def snapshot():
         {**row(n), "at": now - (i + 1) * 2980}
         for i, n in enumerate(range(1832, 1822, -1))
     ][::-1]
+    for index, r in enumerate(active):
+        r["account"] = "55d012bbc53e" if index < 6 else "350cc102cd23"
     queue = [
         {**row(n), "at": now - d, "deadline": now - d + 5000}
         for n, d in [(1833, 1820), (1834, 960), (1835, 510)]
     ]
+    queue[0]["account"] = "55d012bbc53e"
     recent = [
         {
             **row(1819 - i),
+            "account": "55d012bbc53e" if i % 2 == 0 else "350cc102cd23",
             "at": now - 6400 - i * 13000,
             "waitMs": 120 + 120 * i,
             "outcome": "admitted",
@@ -77,10 +88,25 @@ def snapshot():
     recent[2].update(waitMs=5000, outcome="timeout")
     recent[6].update(waitMs=0, outcome="full")
     return {
-        "version": "0.2.1",
+        "version": "0.3.1",
         "now": now,
         "timezone": "Asia/Shanghai",
         "limit": 10,
+        "accountLimit": 6,
+        "accounts": [
+            {
+                "code": "55d012bbc53e",
+                "running": 6,
+                "waiting": 1,
+                "peak": 6,
+            },
+            {
+                "code": "350cc102cd23",
+                "running": 4,
+                "waiting": 0,
+                "peak": 5,
+            },
+        ],
         "queueLimit": 10,
         "timeoutMs": 5000,
         "daily": {
@@ -102,6 +128,126 @@ def snapshot():
     }
 
 
+async def linked_dashboard(browser, html):
+    # Exercise the documented host request contract. The iframe must work
+    # without any key or direct fetch, even if the host attaches a little late.
+    origin = "https://queue.example.invalid"
+    panel = origin + "/management.html"
+    ctx = await browser.new_context(
+        locale="en", viewport={"width": 1080, "height": 860}
+    )
+    page = await ctx.new_page()
+    page.set_default_timeout(6000)
+    errors, direct = [], []
+    page.on("pageerror", lambda e: errors.append(str(e)))
+
+    async def serve(route):
+        if route.request.url == panel:
+            return await route.fulfill(content_type="text/html", body="<main></main>")
+        if route.request.url == PAGE:
+            return await route.fulfill(
+                content_type="text/html; charset=utf-8", body=html
+            )
+        if route.request.url.endswith((STATUS, CONFIG, DIRECTORY)):
+            direct.append(route.request.method)
+        return await route.abort()
+
+    await ctx.route("**/*", serve)
+    await page.goto(panel)
+    await page.evaluate(
+        """([url,status,data,directory,mail])=>{
+        window.stats=data
+        window.config={max_concurrency:10,max_account_concurrency:6,max_queue:10,wait_timeout:'5s',timezone:'Asia/Shanghai'}
+        window.writes=[]
+        window.openQueue=()=>{
+          document.querySelector('iframe')?.remove()
+          const el=document.createElement('iframe')
+          el.width=980;el.height=760;el.src=url
+          document.body.append(el)
+        }
+        window.link = () => {
+          const valid = w=>w===document.querySelector('iframe')?.contentWindow
+          window.__CPAMP_PLUGIN_HOST__={
+            version:1,getBridgeContext(w){
+              if(!valid(w)) return null
+              return {version:1,mode:'full-web',pluginId:window.other?'other':'cpa-queue',capabilities:['config','plugin-routes','host-request']}
+            },
+            async request(w, req){
+              if(!valid(w) || req.headers?.Authorization) throw Error('Invalid caller')
+              if(window.expired)return {status:401,ok:false,body:''}
+              if(window.unavailable)return {status:503,ok:false,body:''}
+              if(req.target==='route' && req.path===directory && req.method==='GET')
+                return {status:200,ok:true,body:JSON.stringify(mail)}
+              if(req.target==='route' && req.path===status && req.method==='GET'){
+                return {status:200,ok:true,body:JSON.stringify(stats)}
+              }
+              if(req.target!=='config'||req.path) throw Error('Unexpected request')
+              if(req.method==='PATCH'){
+                const obj=JSON.parse(req.body)
+                window.writes.push(Object.keys(obj))
+                Object.assign(config,obj)
+                stats.accountLimit=obj.max_account_concurrency
+                return {status:200,ok:true,body:''}
+              }
+              return {status:200,ok:true,body:JSON.stringify(config)}
+            }
+          }
+        }
+        openQueue()
+        setTimeout(window.link,90)
+    }""",
+        [PAGE, STATUS, snapshot(), DIRECTORY, MAIL],
+    )
+    frame = page.frame_locator("iframe")
+    await frame.locator("#dashboard").wait_for()
+    assert "CPAMP" in await frame.locator("#version").inner_text()
+    assert not await frame.locator("#signin").is_visible()
+    assert not await frame.locator("#signout").is_visible()
+    await frame.locator("#maskEmail").wait_for()
+    assert "studio@example.com" in await frame.locator("#accountRows").inner_text()
+    await frame.locator("#maskEmail").click()
+    assert "studio@example.com" not in await frame.locator("main").inner_html()
+    await frame.locator("#settings").click()
+    await frame.locator("#cfgAccount").fill("8")
+    await frame.locator("#save").click()
+    await frame.locator("#editor").wait_for(state="hidden")
+    assert "max_account_concurrency" in (await page.evaluate("window.writes"))[0]
+    await page.evaluate("window.openQueue()")
+    await frame.locator("#dashboard").wait_for()
+    assert "8 per account" in await frame.locator("#accountPolicy").inner_text()
+    await frame.locator("#maskEmail").wait_for()
+    assert await frame.locator("#maskEmail").inner_text() == "Show emails"
+    assert "@example." not in await frame.locator("main").inner_html()
+    await frame.locator("#maskEmail").click()
+    assert "studio@example.com" in await frame.locator("#accountRows").inner_text()
+    await frame.locator("#refresh").click()
+    await page.evaluate("delete window.__CPAMP_PLUGIN_HOST__")
+    await frame.locator("#signin").wait_for()
+    assert not await frame.locator("#dashboard").is_visible()
+    assert await frame.locator("#accountRows .accountRow").count() == 0
+    assert "@example." not in await frame.locator("main").inner_html()
+    assert not await frame.locator("#key").input_value()
+    await page.evaluate("window.link(); window.other=true; window.openQueue()")
+    await frame.locator("#signin").wait_for()
+    await page.evaluate(
+        "window.other=false; window.unavailable=true; window.openQueue()"
+    )
+    await frame.locator("#connecting[data-i=connectingRetry]").wait_for()
+    assert not await frame.locator("#signin").is_visible()
+    await page.evaluate("window.unavailable=false")
+    await frame.locator("#dashboard").wait_for(timeout=12000)
+    await page.evaluate("window.expired=true")
+    await frame.locator("#settings").click()
+    await frame.locator("#signin").wait_for()
+    assert not await frame.locator("#editor").is_visible()
+    assert not await page.evaluate("localStorage.length || sessionStorage.length")
+    assert not errors and not direct, (errors, direct)
+    await ctx.close()
+    print(
+        "PASS CPAMP repeated visits, saved settings, revocation, host identity, network recovery and expiry"
+    )
+
+
 async def test():
     token = secrets.token_hex(16)
     html = (
@@ -113,11 +259,13 @@ async def test():
     state = snapshot()
     config = {
         "max_concurrency": 10,
+        "max_account_concurrency": 6,
         "max_queue": 10,
         "wait_timeout": "5s",
         "timezone": "Asia/Shanghai",
     }
     calls = []
+    directories = []
 
     async def mock(route):
         req = route.request
@@ -127,9 +275,12 @@ async def test():
             )
         if req.url.endswith("/health"):
             return await route.fulfill(json={"service": "cpa-manager-plus"})
-        if req.url.endswith((STATUS, CONFIG)):
+        if req.url.endswith((STATUS, CONFIG, DIRECTORY)):
             if req.headers.get("authorization") != "Bearer " + token:
                 return await route.fulfill(status=401)
+            if req.url.endswith(DIRECTORY):
+                directories.append(1)
+                return await route.fulfill(json=MAIL)
             if req.url.endswith(STATUS):
                 calls.append(1)
                 return await route.fulfill(json=state)
@@ -137,6 +288,7 @@ async def test():
                 config.update(req.post_data_json)
                 state.update(
                     limit=config["max_concurrency"],
+                    accountLimit=config["max_account_concurrency"],
                     timeoutMs=int(config["wait_timeout"][:-2]),
                     queueLimit=config["max_queue"],
                 )
@@ -158,7 +310,8 @@ async def test():
         async def shot(file):
             if os.getenv("SCREENSHOTS"):
                 await page.screenshot(
-                    path=str(Path(os.environ["SCREENSHOTS"]) / (file + ".png"))
+                    path=str(Path(os.environ["SCREENSHOTS"]) / (file + ".png")),
+                    animations="disabled",
                 )
 
         async def fit():
@@ -174,8 +327,21 @@ async def test():
         await page.click("#enter")
         await page.locator("#dashboard").wait_for()
         await fit()
+        assert await page.locator("#accountRows .accountRow").count() == 2
+        await page.locator("#maskEmail").wait_for()
+        assert (
+            "studio@example.com" in await page.locator("#items tr").first.inner_text()
+        )
+        assert await page.locator("#maskEmail").inner_text() == "脱敏"
         await shot("dashboard")
+        await page.click("#settings")
+        await page.locator("#save:enabled").wait_for()
+        assert await page.locator("#accountsEditor").count() == 0
+        await page.mouse.move(0, 0)
+        await shot("settings")
+        await page.click("#discard")
         await page.click("#locale")
+        await page.mouse.move(0, 0)
         await shot("dashboard-en")
         await page.click("#refresh")
         total = len(calls)
@@ -199,13 +365,27 @@ async def test():
         await fit()
         await shot("mobile")
         await page.locator("#items button").first.click()
-        await page.locator(".alias-row input:nth-child(2)").first.fill("Local team")
+        await page.locator("#aliasRows .alias-row input:nth-child(2)").first.fill(
+            "Local team"
+        )
         await page.locator("#cfgQueue").fill("4")
+        await page.locator("#cfgAccount").fill("7")
         await page.click("#save")
         await page.locator("#editor").wait_for(state="hidden")
         assert config["max_queue"] == 4 and list(config["caller_aliases"].values()) == [
             "Local team"
         ]
+        assert config["max_account_concurrency"] == 7
+        assert "account_aliases" not in config and "@example." not in str(config)
+        await page.click("#maskEmail")
+        assert await page.locator("#maskEmail").inner_text() == "取消脱敏"
+        for section in ("queue", "active", "recent"):
+            await page.click(f'[data-view="{section}"]')
+            assert "@example." not in await page.content()
+            assert "***@***" in await page.locator("#items").inner_text()
+        await page.click("#maskEmail")
+        assert "studio@example.com" in await page.locator("#items").inner_text()
+        assert len(directories) == 1
         await page.click("#settings")
         await page.locator("#save:enabled").wait_for()
         config["max_queue"] = 1
@@ -213,6 +393,7 @@ async def test():
         await page.locator("#formError").wait_for()
         assert config["max_queue"] == 1
         await page.click("#discard")
+        assert not await page.evaluate("localStorage.length || sessionStorage.length")
         for width in (320, 360, 412, 768, 1024, 1440):
             await page.set_viewport_size({"width": width, "height": 820})
             await fit()
@@ -220,10 +401,12 @@ async def test():
         assert await page.locator("#key").input_value() == ""
         assert not await page.evaluate("localStorage.length || sessionStorage.length")
         assert token not in await page.content()
+        assert "@example." not in await page.content()
         assert not errors, errors
+        await linked_dashboard(browser, html)
         await browser.close()
     print(
-        "PASS bilingual dashboard, widths, themes, session, chart, paging, labels, conflicts"
+        "PASS bilingual dashboard, widths, themes, session, chart, paging, email masking, caller labels, conflicts"
     )
 
 

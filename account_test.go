@@ -1,0 +1,319 @@
+package main
+
+import (
+	"encoding/json"
+	"fmt"
+	"strings"
+	"sync"
+	"testing"
+	"testing/synctest"
+	"time"
+
+	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginapi"
+)
+
+func withAccountLimit(t *testing.T, max, account, q int, wait time.Duration) *gate {
+	t.Helper()
+	g := newGate()
+	if err := g.configure(config{Max: max, PerAccount: account, Queue: q, Wait: wait, Timezone: "UTC"}); err != nil {
+		t.Fatal(err)
+	}
+	return g
+}
+
+func trySelected(g *gate, id, acct string) bool {
+	return g.selectAccount(id, authKey(acct))
+}
+
+func TestQueuedDoesNotBlockOtherCredential(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := withAccountLimit(t, 20, 10, 10, 15*time.Second)
+		for i := 0; i < 10; i++ {
+			id := fmt.Sprintf("a%d", i)
+			if !g.acquire(id, "m", "") || !trySelected(g, id, "A") {
+				t.Fatal("acquire")
+			}
+		}
+		var wait [10]chan bool
+		for i := 0; i < 10; i++ {
+			id := fmt.Sprintf("wait%d", i)
+			if !g.acquire(id, "m", "") {
+				t.Fatal("global")
+			}
+			wait[i] = make(chan bool, 1)
+			go func() { wait[i] <- trySelected(g, id, "A") }()
+			synctest.Wait()
+		}
+		if len(g.active) != 10 || g.queue.Len() != 10 {
+			t.Fatal("seats")
+		}
+		for i := 0; i < 10; i++ {
+			id := fmt.Sprintf("b%d", i)
+			if !g.acquire(id, "m", "") || !trySelected(g, id, "B") {
+				t.Fatal("blocked B")
+			}
+		}
+		if g.acquire("overflow", "m", "") {
+			t.Fatal("overflow")
+		}
+		g.complete("wait6")
+		synctest.Wait()
+		if <-wait[6] {
+			t.Fatal("canceled waiter admitted")
+		}
+		g.complete("b0")
+		synctest.Wait()
+		if g.queue.Len() != 9 {
+			t.Fatal("wrong credential woken")
+		}
+		g.complete("a3")
+		synctest.Wait()
+		if len(wait[0]) == 0 || !<-wait[0] {
+			t.Fatal("not first eligible")
+		}
+		time.Sleep(15 * time.Second)
+		synctest.Wait()
+		if len(g.active) != 19 || g.queue.Len() != 0 {
+			t.Fatal("timeout leak")
+		}
+	})
+}
+
+func TestFailoverNoDoubleHold(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := withAccountLimit(t, 20, 10, 10, 15*time.Second)
+		for i := 0; i < 10; i++ {
+			id := fmt.Sprintf("a%d", i)
+			if !g.admit(id, "m", "", authKey("A")) {
+				t.Fatal("pin")
+			}
+		}
+		ready := make(chan bool, 1)
+		go func() { ready <- g.admit("pending", "m", "", authKey("A")) }()
+		synctest.Wait()
+		if len(ready) > 0 {
+			t.Fatal("slot overrun")
+		}
+		if !trySelected(g, "a2", "B") || !trySelected(g, "a2", "B") {
+			t.Fatal("retry")
+		}
+		synctest.Wait()
+		if len(ready) == 0 || !<-ready || g.available(authKey("A")) || len(g.active) != 11 || !g.available(authKey("B")) {
+			t.Fatal("lease")
+		}
+		g.complete("a2")
+		g.complete("a2")
+		if len(g.active) != 10 || g.queue.Len() != 0 {
+			t.Fatal("duplicate release")
+		}
+	})
+}
+
+func TestBoundedConcurrentSelection(t *testing.T) {
+	g := withAccountLimit(t, 20, 10, 10, 2*time.Second)
+	var wg sync.WaitGroup
+	for i := 0; i < 300; i++ {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			id := fmt.Sprintf("x%d", i)
+			if !g.acquire(id, "m", "") {
+				return
+			}
+			defer g.complete(id)
+			g.advise(twoCandidates())
+			if !trySelected(g, id, []string{"A", "B"}[i%2]) {
+				return
+			}
+			g.mu.Lock()
+			defer g.mu.Unlock()
+			counts := map[accountID]int{}
+			for _, r := range g.active {
+				counts[r.account]++
+			}
+			if len(g.active) > 20 || g.queue.Len() > 10 || counts[authKey("A")] > 10 || counts[authKey("B")] > 10 {
+				t.Error("cap exceeded")
+			}
+		}()
+	}
+	wg.Wait()
+	if len(g.active)+len(g.pending)+len(g.hints)+len(g.counts) != 0 || g.queue.Len() != 0 {
+		t.Fatal("leak")
+	}
+}
+
+func twoCandidates() []pluginapi.SchedulerAuthCandidate {
+	return []pluginapi.SchedulerAuthCandidate{{ID: "A", Provider: "codex", Priority: 9}, {ID: "B", Provider: "codex", Priority: 5}}
+}
+
+func TestNativeRoutingAndBurst(t *testing.T) {
+	g := withAccountLimit(t, 20, 10, 10, 15*time.Second)
+	// Simulate a burst where every binding is proposed before the first
+	// after-auth callback. CPA chooses A whenever it receives no advice.
+	for i := 0; i < 20; i++ {
+		if !g.acquire(fmt.Sprint(i), "m", "") {
+			t.Fatal("admit")
+		}
+		resp := g.advise(twoCandidates())
+		if (i < 10 && resp.Handled) || (i >= 10 && (!resp.Handled || resp.AuthID != "B")) {
+			t.Fatalf("unexpected decision %d %+v", i, resp)
+		}
+	}
+	for i := 19; i >= 0; i-- {
+		if !trySelected(g, fmt.Sprint(i), []string{"A", "B"}[i/10]) {
+			t.Fatal("reservation failed")
+		}
+	}
+	if len(g.hints) != 0 || g.counts[authKey("A")] != 10 || g.counts[authKey("B")] != 10 {
+		t.Fatal("incorrect account totals")
+	}
+	for i := 0; i < 20; i++ {
+		g.complete(fmt.Sprint(i))
+	}
+	if len(g.hints)+len(g.counts) != 0 {
+		t.Fatal("stale hints")
+	}
+}
+
+func TestAdvisorDoesNotForceIneligibleOrTiedAccounts(t *testing.T) {
+	g := withAccountLimit(t, 5, 1, 1, 0)
+	candidates := twoCandidates()
+	if !g.admit("one", "m", "", authKey("A")) || !g.acquire("two", "m", "") {
+		t.Fatal("admit")
+	}
+	if g.advise(candidates[:1]).Handled {
+		t.Fatal("ignored eligible pool")
+	}
+	other := twoCandidates()
+	other[1].Provider = "other"
+	if g.advise(other).Handled {
+		t.Fatal("mixed providers")
+	}
+	if g.advise(append(candidates, pluginapi.SchedulerAuthCandidate{Provider: "codex", Priority: 5, ID: "C"})).Handled {
+		t.Fatal("should preserve weighted tie")
+	}
+	if got := g.advise(candidates); !got.Handled || got.AuthID != "B" {
+		t.Fatal("no available secondary")
+	}
+	if trySelected(g, "two", "A") {
+		t.Fatal("advice must never bypass a hard cap")
+	}
+	if g.snapshot().Daily.Full != 1 {
+		t.Fatal("failure count")
+	}
+	if g.selectAccount("unknown", authKey("A")) {
+		t.Fatal("missing request")
+	}
+	if !g.acquire("missing", "m", "") || g.selectAccount("missing", noAccount) {
+		t.Fatal("missing account")
+	}
+	if s := g.snapshot(); s.Daily.Unavailable != 2 || len(s.Active) != 1 || s.Recent[0].Outcome != "unavailable" {
+		t.Fatal("missing credential not reported or slot retained")
+	}
+	g.complete("missing")
+	g.reload(nil)
+	if !g.acquire("off", "m", "") || !g.selectAccount("off", noAccount) || g.advise(candidates).Handled {
+		t.Fatal("off mode")
+	}
+}
+
+func TestOneWaitBudgetAcrossBothLimits(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := withAccountLimit(t, 2, 1, 2, 1500*time.Millisecond)
+		if !g.admit("a", "m", "", authKey("A")) || !g.admit("b", "m", "", authKey("B")) {
+			t.Fatal("initial")
+		}
+		first := enqueue(g, "next")
+		time.Sleep(time.Second)
+		g.complete("b")
+		if !<-first {
+			t.Fatal("global release")
+		}
+		done := make(chan bool, 1)
+		go func() { done <- trySelected(g, "next", "A") }()
+		synctest.Wait()
+		s := g.snapshot()
+		if len(s.Active) != 1 || len(s.Queue) != 1 || s.Queue[0].Deadline-s.Now != 500 || s.Daily.Queued != 1 || s.Daily.Admitted != 2 {
+			t.Fatal("second gate reset budget or counts")
+		}
+		time.Sleep(501 * time.Millisecond)
+		synctest.Wait()
+		if <-done {
+			t.Fatal("timed out request admitted")
+		}
+		s = g.snapshot()
+		if s.Daily.TimedOut != 1 || s.Daily.WaitCount != 0 || len(s.Recent) != 1 || s.Recent[0].WaitMS != 1500 {
+			t.Fatal("incorrect wait metrics")
+		}
+	})
+}
+
+func TestHotReloadKeepsRunningAndReleasesEligible(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := withAccountLimit(t, 4, 2, 3, 2*time.Second)
+		for _, id := range []string{"a", "b"} {
+			if !g.admit(id, "m", "", authKey("A")) {
+				t.Fatal("admit")
+			}
+		}
+		g.reload([]byte("max_account_concurrency: 1"))
+		done := make(chan bool, 1)
+		go func() { done <- g.admit("c", "m", "", authKey("A")) }()
+		synctest.Wait()
+		if len(g.snapshot().Active) != 2 || len(done) > 0 {
+			t.Fatal("limit reduction")
+		}
+		g.complete("a")
+		synctest.Wait()
+		if len(done) > 0 {
+			t.Fatal("premature admission")
+		}
+		g.reload([]byte("max_account_concurrency: 2"))
+		synctest.Wait()
+		if !<-done || g.snapshot().Daily.WaitCount != 1 {
+			t.Fatal("limit increase")
+		}
+		g.reload([]byte("max_account_concurrency: -1"))
+		if s := g.snapshot(); s.Warning == "" || s.AccountLimit != 2 {
+			t.Fatal("invalid negative")
+		}
+		g.reload([]byte("max_account_concurrency: 1001"))
+		if s := g.snapshot(); s.Warning == "" || s.AccountLimit != 2 {
+			t.Fatal("invalid large")
+		}
+	})
+}
+
+func TestAccountPrivacyAndHistoryBound(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := withAccountLimit(t, 2, 1, 1, time.Second)
+		id := "sensitive-name@example.invalid"
+		a := authKey(id)
+		g.admit("one", "m", "", a)
+		done := make(chan bool, 1)
+		go func() { done <- g.admit("two", "m", "", a) }()
+		synctest.Wait()
+		s := g.snapshot()
+		j, _ := json.Marshal(s)
+		if strings.Contains(string(j), id) || strings.Contains(string(j), "sensitive-name") || len(s.Accounts) != 1 || s.Accounts[0].Running != 1 || s.Accounts[0].Waiting != 1 || s.Accounts[0].Peak != 1 || s.Active[0].Account != a.code() || s.Queue[0].Account != a.code() {
+			t.Fatal("privacy or account counters")
+		}
+		g.complete("two")
+		if <-done {
+			t.Fatal("cancellation")
+		}
+		time.Sleep(time.Until(g.history.midnight))
+		g.complete("one")
+		if g.snapshot().Accounts[0].Peak != 1 {
+			t.Fatal("lost overnight peak")
+		}
+		for i := 0; i < 300; i++ {
+			key := authKey(fmt.Sprint(i))
+			g.admit("x", "m", "", key)
+			g.complete("x")
+		}
+		if len(g.history.peaks) > accountHistoryCap || len(g.counts) != 0 {
+			t.Fatal("unbounded history")
+		}
+	})
+}

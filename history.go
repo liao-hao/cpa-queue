@@ -6,9 +6,10 @@ import (
 )
 
 const (
-	interval = 5
-	buckets  = 30 * 60 / interval
-	eventCap = 50
+	interval          = 5
+	buckets           = 30 * 60 / interval
+	eventCap          = 50
+	accountHistoryCap = 256
 )
 
 type daily struct {
@@ -21,10 +22,12 @@ type daily struct {
 	WaitTotalMS int64  `json:"waitTotalMs"`
 	TimedOut    uint64 `json:"timedOut"`
 	Full        uint64 `json:"full"`
+	Unavailable uint64 `json:"unavailable"`
 	Canceled    uint64 `json:"canceled"`
 }
 
 type entry struct {
+	Account  string `json:"account,omitempty"`
 	Number   uint64 `json:"number"`
 	Model    string `json:"model"`
 	Caller   string `json:"caller,omitempty"`
@@ -35,7 +38,15 @@ type entry struct {
 	Outcome  string `json:"outcome,omitempty"`
 }
 
+type accountSummary struct {
+	Code    string `json:"code"`
+	Running int    `json:"running"`
+	Waiting int    `json:"waiting"`
+	Peak    int    `json:"peak"`
+}
+
 type history struct {
+	peaks      map[accountID]int
 	day        daily
 	midnight   time.Time
 	points     [buckets][3]int64
@@ -45,7 +56,19 @@ type history struct {
 	next, size int
 }
 
-func (h *history) resetDay(now time.Time, zone *time.Location, active int) {
+func (h *history) peakFor(a accountID, running int) {
+	if running > h.peaks[a] && (len(h.peaks) < accountHistoryCap || h.peaks[a] != 0) {
+		h.peaks[a] = running
+	}
+}
+
+func (g *gate) resetDay(now time.Time, zone *time.Location) {
+	h := &g.history
+	h.peaks = make(map[accountID]int)
+	for a, n := range g.counts {
+		h.peakFor(a, n)
+	}
+	active := len(g.active)
 	local := now.In(zone)
 	y, m, d := local.Date()
 	h.midnight = time.Date(y, m, d+1, 0, 0, 0, 0, zone)
@@ -57,7 +80,7 @@ func (h *history) resetDay(now time.Time, zone *time.Location, active int) {
 func (g *gate) observe(now time.Time) {
 	h := &g.history
 	if !now.Before(h.midnight) || now.UnixMilli() < h.day.Since {
-		h.resetDay(now, g.zone, len(g.active))
+		g.resetDay(now, g.zone)
 	}
 	h.day.Peak = max(h.day.Peak, len(g.active))
 	tick := now.Unix() / interval
@@ -76,7 +99,7 @@ func (g *gate) observe(now time.Time) {
 }
 
 func row(req *request, at time.Time) entry {
-	return entry{Number: req.number, Model: req.model, Caller: req.caller, At: at.UnixMilli(), WaitMS: at.Sub(req.arrived).Milliseconds()}
+	return entry{Account: req.account.code(), Number: req.number, Model: req.model, Caller: req.caller, At: at.UnixMilli(), WaitMS: req.waited.Milliseconds()}
 }
 
 func (h *history) record(req *request, now time.Time, outcome string) {
@@ -88,18 +111,20 @@ func (h *history) record(req *request, now time.Time, outcome string) {
 }
 
 type snapshot struct {
-	Version    string     `json:"version"`
-	Now        int64      `json:"now"`
-	Limit      int        `json:"limit"`
-	QueueLimit int        `json:"queueLimit"`
-	TimeoutMS  int64      `json:"timeoutMs"`
-	Timezone   string     `json:"timezone"`
-	Warning    string     `json:"warning,omitempty"`
-	Daily      daily      `json:"daily"`
-	Active     []entry    `json:"active"`
-	Queue      []entry    `json:"queue"`
-	Recent     []entry    `json:"recent"`
-	Series     [][3]int64 `json:"series"`
+	AccountLimit int              `json:"accountLimit"`
+	Accounts     []accountSummary `json:"accounts"`
+	Version      string           `json:"version"`
+	Now          int64            `json:"now"`
+	Limit        int              `json:"limit"`
+	QueueLimit   int              `json:"queueLimit"`
+	TimeoutMS    int64            `json:"timeoutMs"`
+	Timezone     string           `json:"timezone"`
+	Warning      string           `json:"warning,omitempty"`
+	Daily        daily            `json:"daily"`
+	Active       []entry          `json:"active"`
+	Queue        []entry          `json:"queue"`
+	Recent       []entry          `json:"recent"`
+	Series       [][3]int64       `json:"series"`
 }
 
 func (g *gate) snapshot() snapshot {
@@ -108,17 +133,34 @@ func (g *gate) snapshot() snapshot {
 	g.drain(now)
 	h := &g.history
 	s := snapshot{
-		Version: version, Now: now.UnixMilli(), Limit: g.cfg.Max, QueueLimit: g.cfg.Queue,
+		Version: version, AccountLimit: g.cfg.PerAccount, Now: now.UnixMilli(), Limit: g.cfg.Max, QueueLimit: g.cfg.Queue,
 		TimeoutMS: g.cfg.Wait.Milliseconds(), Timezone: g.cfg.Timezone, Warning: g.warning,
 		Daily: h.day, Active: make([]entry, 0, len(g.active)), Queue: make([]entry, 0, g.queue.Len()),
 		Recent: make([]entry, 0, h.size), Series: make([][3]int64, 0, h.used),
+	}
+	accounts := make(map[string]accountSummary, len(h.peaks))
+	for key, peak := range h.peaks {
+		code := key.code()
+		accounts[code] = accountSummary{Code: code, Peak: peak}
+	}
+	for key, running := range g.counts {
+		code := key.code()
+		a := accounts[code]
+		a.Code, a.Running, a.Peak = code, running, max(a.Peak, running)
+		accounts[code] = a
 	}
 	for _, r := range g.active {
 		s.Active = append(s.Active, row(r, r.started))
 	}
 	for el := g.queue.Front(); el != nil; el = el.Next() {
 		r := el.Value.(*waiter).req
-		e := row(r, r.arrived)
+		e := row(r, r.waitingSince.Add(-r.waited))
+		if e.Account != "" {
+			a := accounts[e.Account]
+			a.Code = e.Account
+			a.Waiting++
+			accounts[e.Account] = a
+		}
 		e.Deadline = r.deadline.UnixMilli()
 		s.Queue = append(s.Queue, e)
 	}
@@ -130,6 +172,14 @@ func (g *gate) snapshot() snapshot {
 	}
 	aliases := g.cfg.Aliases
 	g.mu.Unlock()
+	s.Accounts = make([]accountSummary, 0, len(accounts))
+	for _, a := range accounts {
+		s.Accounts = append(s.Accounts, a)
+	}
+	sort.Slice(s.Accounts, func(i, j int) bool {
+		a, b := s.Accounts[i], s.Accounts[j]
+		return a.Code < b.Code
+	})
 	for _, rows := range [][]entry{s.Active, s.Queue, s.Recent} {
 		for i := range rows {
 			rows[i].Label = aliases[rows[i].Caller]

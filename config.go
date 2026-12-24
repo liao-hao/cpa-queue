@@ -12,11 +12,12 @@ import (
 )
 
 type config struct {
-	Max      int               `yaml:"max_concurrency"`
-	Queue    int               `yaml:"max_queue"`
-	Wait     time.Duration     `yaml:"wait_timeout"`
-	Timezone string            `yaml:"timezone"`
-	Aliases  map[string]string `yaml:"caller_aliases"`
+	PerAccount int               `yaml:"max_account_concurrency"`
+	Max        int               `yaml:"max_concurrency"`
+	Queue      int               `yaml:"max_queue"`
+	Wait       time.Duration     `yaml:"wait_timeout"`
+	Timezone   string            `yaml:"timezone"`
+	Aliases    map[string]string `yaml:"caller_aliases"`
 }
 
 func defaults() config {
@@ -33,6 +34,8 @@ func parseConfig(raw []byte) (config, error) {
 
 func (c config) location() (*time.Location, error) {
 	switch {
+	case c.PerAccount < 0 || c.PerAccount > 1000:
+		return nil, errors.New("max_account_concurrency must be 0..1000")
 	case c.Max < 1 || c.Max > 1000:
 		return nil, errors.New("max_concurrency must be 1..1000")
 	case c.Queue < 0 || c.Queue > 1000:
@@ -46,7 +49,7 @@ func (c config) location() (*time.Location, error) {
 	}
 	for key, label := range c.Aliases {
 		if len(key) != 12 || !hexOnly(key) || strings.TrimSpace(label) == "" || utf8.RuneCountInString(label) > 48 || strings.IndexFunc(label, unicode.IsControl) >= 0 || secretLike(label) {
-			return nil, errors.New("caller_aliases requires a 12-character lowercase hex ID and a short display name")
+			return nil, errors.New("each alias requires a 12-character lowercase hex ID and a short display name")
 		}
 	}
 	zone, err := time.LoadLocation(c.Timezone)

@@ -476,6 +476,7 @@ dialog {
   background: var(--tint);
 }
 .pill.full,
+.pill.unavailable,
 .pill.timeout {
   background: var(--badbg);
   color: var(--bad);
@@ -907,5 +908,139 @@ html .caller:hover:not(:disabled) {
   }
   .day dt {
     font-size: 11px;
+  }
+}
+#connecting {
+  margin: 22vh auto;
+  text-align: center;
+  color: var(--muted);
+}
+.fields .zone {
+  grid-column: 1/-1;
+}
+.fields label {
+  min-width: 0;
+}
+.accounts {
+  margin-bottom: 16px;
+}
+.accounts .row,
+.accountSummary {
+  flex-wrap: wrap;
+  gap: 8px;
+}
+.accountSummary {
+  display: flex;
+  align-items: center;
+}
+#accountPolicy {
+  font-size: 12px;
+  font-weight: 550;
+  color: var(--teal);
+  background: var(--tint);
+  padding: 3px 9px;
+  border-radius: 6px;
+}
+#accountRows {
+  display: grid;
+  gap: 12px;
+  margin-top: 14px;
+}
+.accountRow {
+  display: grid;
+  gap: 14px;
+  align-items: center;
+  grid-template-columns:
+    minmax(172px, 1.6fr) minmax(68px, auto) minmax(92px, 3fr)
+    minmax(90px, auto) minmax(100px, auto);
+  font-size: 13px;
+  color: var(--muted);
+  text-align: right;
+}
+.accountName {
+  min-width: 0;
+  color: var(--fg);
+  font-weight: 550;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+#maskEmail {
+  font-size: 12px;
+  min-height: 26px;
+  padding: 3px 9px;
+}
+#maskEmail[aria-pressed="true"] {
+  color: var(--teal);
+  background: var(--tint);
+  border-color: var(--teal);
+}
+.accountName.mono {
+  font-family: var(--num);
+  font-size: 12px;
+}
+.accountUsage b {
+  font-size: 16px;
+  color: var(--fg);
+}
+.accountRow .track {
+  height: 7px;
+  background: var(--line);
+  overflow: hidden;
+  border-radius: 5px;
+}
+.track i {
+  height: 100%;
+  display: block;
+  border-radius: inherit;
+  background: var(--teal);
+}
+.atCapacity .track i {
+  background: var(--hot);
+}
+#moreAccounts {
+  margin-top: 14px;
+  min-height: 30px;
+}
+@media (max-width: 900px) {
+  .accounts {
+    margin-bottom: 12px;
+  }
+  .accountRow {
+    gap: 10px;
+    grid-template-columns:
+      minmax(150px, 1.5fr) auto minmax(58px, 1fr) minmax(70px, auto)
+      minmax(85px, auto);
+  }
+}
+@media (max-width: 650px) {
+  .accountRow {
+    grid-template-columns: minmax(100px, 1fr) auto auto;
+    gap: 6px 10px;
+    font-size: 12px;
+  }
+  .accountRow + .accountRow {
+    border-top: 1px solid var(--line);
+    padding-top: 9px;
+  }
+  .accountName {
+    grid-column: span 2;
+  }
+  .accountRow .track {
+    grid-column: 1;
+    grid-row: 2;
+  }
+  .accountRow .accountUsage {
+    grid-column: 3;
+  }
+  .accounts {
+    margin-bottom: 10px;
+  }
+  .fields {
+    gap: 12px 10px;
+  }
+}
+@media (max-width: 540px) {
+  .requests table tbody tr td:nth-child(3) {
+    grid-column: auto;
   }
 }

@@ -10,7 +10,6 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
-	"strings"
 	"unsafe"
 
 	"github.com/router-for-me/CLIProxyAPI/v8/sdk/pluginabi"
@@ -20,10 +19,11 @@ import (
 )
 
 const (
-	version      = "0.2.1"
-	repository   = "https://github.com/liao-hao/cpa-queue"
-	resourcePath = "/v0/resource/plugins/cpa-queue/dashboard"
-	statusPath   = "/v0/management/cpa-queue/status"
+	version       = "0.3.1"
+	repository    = "https://github.com/liao-hao/cpa-queue"
+	resourcePath  = "/v0/resource/plugins/cpa-queue/dashboard"
+	statusPath    = "/v0/management/cpa-queue/status"
+	directoryPath = "/v0/management/cpa-queue/accounts"
 )
 
 //go:embed web/index.html
@@ -42,6 +42,7 @@ var scriptSource = "'sha256-" + base64.StdEncoding.EncodeToString(scriptHash[:])
 var slots = newGate()
 
 type capabilities struct {
+	SessionBindingAdvisor            bool `json:"session_binding_advisor"`
 	RequestInterceptor               bool `json:"request_interceptor"`
 	RequestInterceptorOmitBodyBefore bool `json:"request_interceptor_omit_body_before"`
 	RequestInterceptorOmitBodyAfter  bool `json:"request_interceptor_omit_body_after"`
@@ -63,13 +64,14 @@ func register() registration {
 			Logo: "https://raw.githubusercontent.com/liao-hao/cpa-queue/main/docs/icon.svg",
 			ConfigFields: []pluginapi.ConfigField{
 				{Name: "max_concurrency", Type: pluginapi.ConfigFieldTypeInteger, Default: c.Max, Description: "执行上限 · Concurrent requests per process (1–1000)"},
+				{Name: "max_account_concurrency", Type: pluginapi.ConfigFieldTypeInteger, Default: c.PerAccount, Description: "单账号并发上限 · Per credential (0 = off, 1–1000)"},
 				{Name: "max_queue", Type: pluginapi.ConfigFieldTypeInteger, Default: c.Queue, Description: "排队上限 · Waiting requests (0–1000)"},
 				{Name: "wait_timeout", Type: pluginapi.ConfigFieldTypeString, Default: c.Wait.String(), Description: "最长等待 · Wait duration (0s–30s, e.g. 500ms)"},
 				{Name: "timezone", Type: pluginapi.ConfigFieldTypeString, Default: c.Timezone, Description: "统计时区 · IANA timezone for daily counters"},
 				{Name: "caller_aliases", Type: pluginapi.ConfigFieldTypeObject, Description: "调用方备注 · Map dashboard caller IDs to labels. Never enter API keys."},
 			},
 		},
-		Capabilities: capabilities{RequestInterceptor: true, RequestInterceptorOmitBodyBefore: true,
+		Capabilities: capabilities{SessionBindingAdvisor: true, RequestInterceptor: true, RequestInterceptorOmitBodyBefore: true,
 			RequestInterceptorOmitBodyAfter: true, RequestLifecyclePlugin: true, ManagementAPI: true},
 	}
 }
@@ -80,20 +82,40 @@ type routes struct {
 	Resources []route `json:"resources"`
 }
 
-func (g *gate) serve(method, path string) (pluginapi.ManagementResponse, error) {
+func (g *gate) serve(method, path string, host hostCalls) (pluginapi.ManagementResponse, error) {
 	h := http.Header{"Cache-Control": {"no-store"}, "X-Content-Type-Options": {"nosniff"}, "Referrer-Policy": {"no-referrer"}}
 	if method == http.MethodGet && path == resourcePath {
 		h.Set("Content-Type", "text/html; charset=utf-8")
 		h.Set("Content-Security-Policy", "default-src 'none'; script-src "+scriptSource+"; style-src 'unsafe-inline'; img-src data:; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'self'")
 		return pluginapi.ManagementResponse{StatusCode: 200, Headers: h, Body: dashboard}, nil
 	}
-	// Only this host-authenticated management route may return runtime data.
+	// Only host-authenticated management routes may return runtime data.
+	if method == http.MethodGet && path == directoryPath {
+		h.Set("Content-Type", "application/json; charset=utf-8")
+		if host != nil {
+			if body, err := directory(host); err == nil {
+				return pluginapi.ManagementResponse{StatusCode: 200, Headers: h, Body: body}, nil
+			}
+		}
+		return pluginapi.ManagementResponse{StatusCode: 503, Headers: h, Body: []byte(`{"error":"account_directory_unavailable"}`)}, nil
+	}
 	if method == http.MethodGet && path == statusPath {
 		body, err := json.Marshal(g.snapshot())
 		h.Set("Content-Type", "application/json; charset=utf-8")
 		return pluginapi.ManagementResponse{StatusCode: 200, Headers: h, Body: body}, err
 	}
 	return pluginapi.ManagementResponse{StatusCode: 404, Headers: h}, nil
+}
+
+func capacityResponse(ok bool) pluginapi.RequestInterceptResponse {
+	if ok {
+		return pluginapi.RequestInterceptResponse{}
+	}
+	return pluginapi.RequestInterceptResponse{
+		Terminate: true, StatusCode: http.StatusTooManyRequests,
+		ResponseHeaders: http.Header{"Retry-After": {"1"}, "Content-Type": {"application/json"}},
+		ResponseBody:    []byte(`{"error":{"type":"local_capacity","message":"Local queue full, timed out, or credential unavailable"}}`),
+	}
 }
 
 func handle(call *wire.Call) (*wire.Result, error) {
@@ -117,16 +139,21 @@ func handle(call *wire.Call) (*wire.Result, error) {
 		if err := call.Borrow(&req); err != nil {
 			return nil, err
 		}
-		resp := pluginapi.RequestInterceptResponse{}
-		if !slots.acquire(strings.Clone(req.RequestID), modelLabel(req.Model), callerCode(req.CallerScope)) {
-			resp.Terminate = true
-			resp.StatusCode = http.StatusTooManyRequests
-			resp.ResponseHeaders = http.Header{"Retry-After": {"1"}, "Content-Type": {"application/json"}}
-			resp.ResponseBody = []byte(`{"error":{"type":"local_capacity","message":"Local concurrency queue full or timed out"}}`)
+		pin, _ := req.Metadata["pinned_auth_id"].(string)
+		out = capacityResponse(slots.admit(req.RequestID, modelLabel(req.Model), callerCode(req.CallerScope), authKey(pin)))
+	case pluginabi.MethodSchedulerPick:
+		var req pluginapi.SchedulerPickRequest
+		if err := call.Borrow(&req); err != nil {
+			return nil, err
 		}
-		out = resp
+		out = slots.advise(req.Candidates)
 	case pluginabi.MethodRequestInterceptAfter:
-		out = pluginapi.RequestInterceptResponse{}
+		var req pluginapi.RequestInterceptRequest
+		if err := call.Borrow(&req); err != nil {
+			return nil, err
+		}
+		account, _ := req.Metadata["selected_auth_id"].(string)
+		out = capacityResponse(slots.selectAccount(req.RequestID, authKey(account)))
 	case pluginabi.MethodRequestComplete:
 		var req pluginapi.RequestCompletion
 		if err := call.Borrow(&req); err != nil {
@@ -136,15 +163,15 @@ func handle(call *wire.Call) (*wire.Result, error) {
 		out = struct{}{}
 	case pluginabi.MethodManagementRegister:
 		out = routes{
-			Routes:    []route{{Method: "GET", Path: statusPath}},
-			Resources: []route{{Path: "/dashboard", Menu: "并发队列 · Queue", Description: "Codex WebSocket / HTTP 并发限制、请求排队与限流监控 · CLIProxyAPI concurrency limiter, FIFO queue and CPAMP dashboard"}},
+			Routes:    []route{{Method: "GET", Path: statusPath}, {Method: "GET", Path: directoryPath}},
+			Resources: []route{{Path: "/dashboard", Menu: "并发队列 · Queue", Description: "Codex WebSocket / HTTP 全局和单账号并发限制、请求排队与限流监控 · CLIProxyAPI per-account concurrency limiter, FIFO queue and CPAMP dashboard"}},
 		}
 	case pluginabi.MethodManagementHandle:
 		var req pluginapi.ManagementRequest
 		if err := call.Borrow(&req); err != nil {
 			return nil, err
 		}
-		resp, err := slots.serve(req.Method, req.Path)
+		resp, err := slots.serve(req.Method, req.Path, call.HostClient())
 		if err != nil {
 			return nil, err
 		}

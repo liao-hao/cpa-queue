@@ -36,7 +36,8 @@
       <button id="settings" hidden><svg class="ico"><use href="#tune"/></svg><span data-i="settings"></span></button>
     </div>
   </header>
-  <section id="signin" class="auth">
+  <p id="connecting" role="status" data-i="loading"></p>
+  <section id="signin" class="auth" hidden>
     <form id="access" class="panel">
       <div class="tile"><svg class="ico"><use href="#lock"/></svg></div>
       <h2 data-i="unlock"></h2>
@@ -56,6 +57,14 @@
       <article class="panel"><h2><svg class="ico"><use href="#clock"/></svg><span data-i="longest"></span></h2><div class="metric"><strong id="longest"></strong><span data-i="sec"></span></div><small id="deadline"></small></article>
       <article class="panel"><h2><svg class="ico"><use href="#deny"/></svg><span data-i="rejects"></span></h2><div class="metric"><strong id="rejected"></strong><span id="rejectUnit"></span></div><small id="reason"></small></article>
     </div>
+    <section id="accountPanel" class="panel accounts" hidden>
+      <div class="row">
+        <h2 data-i="accounts"></h2>
+        <div class="accountSummary"><small id="unassigned"></small><span id="accountPolicy"></span><button type="button" id="maskEmail" hidden></button></div>
+      </div>
+      <div id="accountRows"></div>
+      <button id="moreAccounts" type="button" hidden></button>
+    </section>
     <div class="overview">
       <section class="panel plot">
         <div class="row"><h2 data-i="trend"></h2>
@@ -95,10 +104,11 @@
     <div class="row"><h2 id="dialogTitle" data-i="settings"></h2><button type="button" id="closeEditor" class="iconbtn" data-tip="close"><svg class="ico"><use href="#close"/></svg></button></div>
     <p data-i="scope"></p>
     <div class="fields">
-      <label><span data-i="concurrency"></span><input id="cfgLimit" type="number" min="1" max="1000" required></label>
+      <label><span data-i="globalLimit"></span><input id="cfgLimit" type="number" min="1" max="1000" required></label>
+      <label><span data-i="accountLimit"></span><input id="cfgAccount" type="number" min="0" max="1000" required></label>
       <label><span data-i="capacity"></span><input id="cfgQueue" type="number" min="0" max="1000" required></label>
       <label><span data-i="timeout"></span><input id="cfgWait" type="number" min="0" max="30" step="0.001" required></label>
-      <label><span data-i="zone"></span><input id="cfgZone" type="text" list="zones" maxlength="80" required spellcheck="false"></label>
+      <label class="zone"><span data-i="zone"></span><input id="cfgZone" type="text" list="zones" maxlength="80" required spellcheck="false"></label>
       <datalist id="zones"><option>UTC</option><option>Asia/Shanghai</option><option>Asia/Tokyo</option><option>America/Los_Angeles</option><option>Europe/London</option></datalist>
     </div>
     <small data-i="limitsHint"></small>

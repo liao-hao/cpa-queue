@@ -21,6 +21,7 @@ from aiohttp import web
 HOST = "127.0.0.1"
 MODEL = "queue-test"
 STATUS = "/v0/management/cpa-queue/status"
+ACCOUNTS = "/v0/management/cpa-queue/accounts"
 CONFIG = "/v0/management/plugins/cpa-queue/config"
 PAGE = "/v0/resource/plugins/cpa-queue/dashboard"
 
@@ -33,15 +34,19 @@ def port():
 
 class Upstream:
     def __init__(self):
+        self.keys = [secrets.token_hex(15) for _ in range(2)]
+        self.running = [0, 0]
+        self.peaks = [0, 0]
         self.active = self.peak = self.count = 0
         self.release = asyncio.Event()
 
     async def handle(self, r):
+        account = self.keys.index(r.headers["Authorization"].removeprefix("Bearer "))
         if r.method == "GET":
             ws = web.WebSocketResponse(compress=False)
             await ws.prepare(r)
             async for _ in ws:
-                await self.respond(ws.send_json)
+                await self.respond(account, ws.send_json)
             return ws
         await r.read()
         res = web.StreamResponse(headers={"Content-Type": "text/event-stream"})
@@ -50,10 +55,12 @@ class Upstream:
         async def send(obj):
             await res.write(("data: " + json.dumps(obj) + "\n\n").encode())
 
-        await self.respond(send)
+        await self.respond(account, send)
         return res
 
-    async def respond(self, send):
+    async def respond(self, account, send):
+        self.running[account] += 1
+        self.peaks[account] = max(self.peaks[account], self.running[account])
         self.active += 1
         self.count += 1
         self.peak = max(self.peak, self.active)
@@ -84,6 +91,7 @@ class Upstream:
             pass
         finally:
             self.active -= 1
+            self.running[account] -= 1
 
 
 @contextlib.asynccontextmanager
@@ -114,7 +122,7 @@ async def until(check, seconds=10):
             await asyncio.sleep(0.05)
 
 
-async def run(base, stack, extra=None):
+async def run(base, stack, extra=None, *, two_accounts=False):
     host_port, up = port(), port()
     upstream = Upstream()
     app = web.Application()
@@ -132,6 +140,17 @@ async def run(base, stack, extra=None):
     directory.mkdir(parents=True)
     shutil.copyfile(plugin, directory / ("cpa-queue" + plugin.suffix))
     (base / "auth").mkdir()
+    # A synthetic, ineligible OAuth credential lets the test exercise the
+    # metadata projection without ever sending it an inference request.
+    fixture = {
+        "type": "codex",
+        "email": "test.one@example.invalid",
+        "access_token": secrets.token_hex(16),
+        "account_id": "synthetic-account",
+        "excluded_models": [MODEL],
+        "websockets": True,
+    }
+    (base / "auth" / "fixture.json").write_text(json.dumps(fixture))
     crt, key = base / "cert.pem", base / "private.pem"
     await asyncio.to_thread(
         subprocess.run,
@@ -185,7 +204,12 @@ async def run(base, stack, extra=None):
                     "name": "mock",
                     "base-url": f"http://{HOST}:{up}",
                     "models": [{"name": MODEL, "alias": MODEL}],
-                    "keys": [{"api-key": secrets.token_hex(15), "websockets": True}],
+                    "keys": [
+                        {"api-key": k, "websockets": True, "priority": priority}
+                        for k, priority in zip(
+                            upstream.keys, (9, 5) if two_accounts else (9,)
+                        )
+                    ],
                 }
             ]
         },
@@ -232,16 +256,29 @@ async def run(base, stack, extra=None):
 
     await until(ready)
 
+    # The listener can accept requests before CPA starts monitoring config
+    # changes. Wait for the watcher before sending the first settings PATCH.
+    async def watching():
+        return "file watcher started" in (base / "service.log").read_text()
+
+    await until(watching)
+
     async def state():
         async with c.get(url + STATUS, headers=auth) as r:
             assert r.status == 200, ("status", r.status)
             raw = await r.text()
             assert client not in raw and mgmt not in raw and "private-prompt" not in raw
+            assert all(k not in raw for k in upstream.keys)
+            assert fixture["email"] not in raw and fixture["access_token"] not in raw
             return json.loads(raw)
 
     async def patch(obj):
         async with c.patch(url + CONFIG, json=obj, headers=auth) as r:
             assert r.status == 200, r.status
+
+    def session_headers():
+        sid = secrets.token_hex(16)
+        return {**access, "X-Session-ID": sid, "session_id": sid}
 
     async def turn(ws=None):
         payload = {
@@ -258,10 +295,14 @@ async def run(base, stack, extra=None):
         }
         if ws is False:
             del payload["type"]
-            async with c.post(url + "/v1/responses", headers=access, json=payload) as r:
+            async with c.post(
+                url + "/v1/responses", headers=session_headers(), json=payload
+            ) as r:
                 return 200 if "response.completed" in await r.text() else r.status
         if ws is None:
-            async with c.ws_connect(url + "/v1/responses", headers=access) as conn:
+            async with c.ws_connect(
+                url + "/v1/responses", headers=session_headers()
+            ) as conn:
                 return await turn(conn)
         await ws.send_json(payload)
         while True:
@@ -278,6 +319,34 @@ async def run(base, stack, extra=None):
         )
     async with c.get(url + STATUS) as r:
         assert r.status in (401, 403), ("unauthenticated", r.status)
+    async with c.get(url + ACCOUNTS) as r:
+        assert r.status in (401, 403)
+    async with c.get(url + ACCOUNTS, headers=auth) as r:
+        assert r.status == 200, ("account list", r.status)
+        raw = await r.text()
+        assert not any(
+            x in raw
+            for x in [
+                client,
+                mgmt,
+                fixture["access_token"],
+                "fixture.json",
+                "synthetic-account",
+                *upstream.keys,
+            ]
+        )
+        accounts = json.loads(raw)["accounts"]
+        assert all(
+            set(a) <= {"code", "email"} and len(a["code"]) == 12 for a in accounts
+        )
+        expected = hashlib.sha256(b"cpa-queue:account:v1\x00fixture.json").hexdigest()[
+            :12
+        ]
+        assert {"code": expected, "email": fixture["email"]} in accounts, (
+            "missing OAuth email",
+            len(accounts),
+        )
+        codes = {a["code"] for a in accounts}
     async with c.get(url + "/v0/management/plugins", headers=auth) as r:
         listing = await r.json()
         assert PAGE in json.dumps(listing) and "max_concurrency" in json.dumps(
@@ -285,7 +354,8 @@ async def run(base, stack, extra=None):
         ), list(listing)
     s = await state()
     assert (
-        s["limit"] == 2
+        s["accountLimit"] == 0
+        and s["limit"] == 2
         and s["timeoutMs"] == 3000
         and s["queueLimit"] == 2
         and not s.get("warning")
@@ -298,6 +368,97 @@ async def run(base, stack, extra=None):
     async def counts(a, q):
         s = await state()
         return len(s["active"]) == a and len(s["queue"]) == q
+
+    if two_accounts:
+        # Warm two sockets on the preferred credential. While its two slots
+        # are occupied, bound turns should wait without blocking new sessions.
+        await patch(
+            {"max_concurrency": 4, "max_account_concurrency": 2, "wait_timeout": "6s"}
+        )
+
+        async def configured():
+            s = await state()
+            return s["limit"] == 4 and s["accountLimit"] == 2 and not s.get("warning")
+
+        await until(configured)
+        upstream.release.set()
+        pinned = [
+            await stack.enter_async_context(
+                c.ws_connect(url + "/v1/responses", headers=session_headers())
+            )
+            for _ in range(2)
+        ]
+        for ws in pinned:
+            assert await turn(ws) == 200
+        await until(lambda: counts(0, 0))
+        s = await state()
+        assert len(s["accounts"]) == 1 and upstream.peaks == [1, 0]
+        preferred = s["accounts"][0]["code"]
+        assert len(preferred) == 12
+        assert preferred in codes
+        upstream.release.clear()
+
+        async def occupied(running, waiting):
+            return upstream.running == running and await counts(sum(running), waiting)
+
+        jobs = [asyncio.create_task(turn()) for _ in range(2)]
+        await until(lambda: occupied([2, 0], 0))
+        jobs.extend(asyncio.create_task(turn(ws)) for ws in pinned)
+        await until(lambda: occupied([2, 0], 2))
+        s = await state()
+        assert all(r["account"] == preferred for r in s["queue"])
+        assert any(a["code"] == preferred and a["waiting"] == 2 for a in s["accounts"])
+        spare_headers = session_headers()
+        spare = await stack.enter_async_context(
+            c.ws_connect(url + "/v1/responses", headers=spare_headers)
+        )
+        jobs.extend(asyncio.create_task(turn(ws)) for ws in [spare, False])
+        await until(lambda: occupied([2, 2], 2))
+        assert await turn() == 429
+        assert upstream.count == 6
+        upstream.release.set()
+        assert await asyncio.gather(*jobs) == [200] * 6
+        await until(lambda: occupied([0, 0], 0))
+        s = await state()
+        assert upstream.peaks == [2, 2] and upstream.count == 8
+        assert s["daily"]["full"] == 1 and s["daily"]["queued"] == 2
+        assert [a["peak"] for a in s["accounts"]] == [2, 2]
+        assert not any(a["running"] or a["waiting"] for a in s["accounts"])
+        print(
+            "PASS per-credential caps, account directory, pinned WS queue and spare HTTP/WS capacity",
+            flush=True,
+        )
+        # Reconnecting with the same explicit session ID keeps the
+        # secondary binding even after the preferred credential is free.
+        await spare.close()
+        upstream.release.clear()
+        async with c.ws_connect(
+            url + "/v1/responses", headers=spare_headers
+        ) as reopened:
+            job = asyncio.create_task(turn(reopened))
+            await until(lambda: occupied([0, 1], 0))
+            upstream.release.set()
+            assert await job == 200
+        await until(lambda: occupied([0, 0], 0))
+        print("PASS sticky secondary credential after WS reconnect", flush=True)
+        await patch({"max_account_concurrency": 0})
+
+        async def disabled():
+            s = await state()
+            return s["accountLimit"] == 0
+
+        await until(disabled)
+        upstream.release.clear()
+        jobs = [asyncio.create_task(turn()) for _ in range(4)]
+        await until(lambda: occupied([4, 0], 0))
+        upstream.release.set()
+        assert await asyncio.gather(*jobs) == [200] * 4
+        await until(lambda: occupied([0, 0], 0))
+        print(
+            "PASS live disable restores CPA priority routing for fresh sessions",
+            flush=True,
+        )
+        return
 
     async with c.ws_connect(url + "/v1/responses", headers=access) as persistent:
         jobs = [asyncio.create_task(turn(persistent)), asyncio.create_task(turn(False))]
@@ -339,9 +500,10 @@ async def run(base, stack, extra=None):
 
 
 async def main(extra=None):
-    with tempfile.TemporaryDirectory(prefix="cpa-queue-") as tmp:
-        async with contextlib.AsyncExitStack() as stack:
-            await run(Path(tmp), stack, extra)
+    for two_accounts in [False] if extra else [False, True]:
+        with tempfile.TemporaryDirectory(prefix="cpa-queue-") as tmp:
+            async with contextlib.AsyncExitStack() as stack:
+                await run(Path(tmp), stack, extra, two_accounts=two_accounts)
 
 
 if __name__ == "__main__":

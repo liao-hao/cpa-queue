@@ -2,25 +2,37 @@
 
 [English](README.en.md) · [下载插件](https://github.com/liao-hao/cpa-queue/releases/latest) · [报告问题](https://github.com/liao-hao/cpa-queue/issues) · [参与开发](CONTRIBUTING.md)
 
-**CLIProxyAPI（CPA）并发限制与请求排队插件**。Codex WebSocket 长连接只在一轮生成期间占用名额，空闲连接不占用。HTTP、SSE 与 WebSocket 请求共享同一个进程级上限。支持 CPAMP（CPA Manager Plus）实时监控和在线调整。
+**CLIProxyAPI（CPA）并发限制与请求排队插件**。Codex WebSocket 长连接只在一轮生成期间占用名额，空闲连接不占用。HTTP、SSE 与 WebSocket 请求共享同一个进程级上限。可按上游账号单独限流，在 CPAMP（CPA Manager Plus）查看每个账号的执行数、排队数与峰值，在线调整设置。
 
 ![CPA Queue 并发管理面板，使用模拟数据展示运行数、等待时间和并发曲线](docs/dashboard.png)
 
-[深色模式和排队记录](docs/history.png) · [手机布局](docs/mobile.png) · 截图均使用模拟数据。
+[队列设置](docs/settings.png) · [深色模式和排队记录](docs/history.png) · [手机布局](docs/mobile.png) · 截图均使用模拟数据。
 
 ## 默认行为
 
 例如同一时刻来了 25 个请求，前 10 个执行，随后 10 个按先进先出顺序排队，最后 5 个立即收到 429。已有请求结束时，排在最前的请求立即补位。每个请求从入队开始最多等 5 秒，超时返回 429。**已经开始的生成不受这 5 秒限制。**
 
-- 适合单实例控制突发流量，限制正在处理的请求数。插件在选取上游账号之前工作，所有模型、调用方和账号共用名额。
-- 多进程各自计数。没有按账号分配、分布式协调、RPM、TPM 或额度控制。上游自身的限额和使用政策仍然适用。
-- 通过 CPA 原生插件 ABI 2 加载，无独立监听端口、数据库或 Redis 依赖。安装前请确认 CPA 构建支持原生插件，避开带 `no-plugin` 的发行包。
+## 双账号怎么设置
+
+在 **并发队列 · Queue → 队列设置** 中，把全局并发上限设为 `20`、单账号并发上限设为 `10`。例如排队上限为 `10`、最长等待为 `15` 秒，两个账号 A、B 各有一份凭据。
+
+| 情况 | 实际处理 |
+|---|---|
+| 两个账号都支持该模型，20 个新会话同时到达 | 最多 A 10 个、B 10 个。要用满 20 路，需要 CPA 能将请求分到两个账号 |
+| 20 个会话都已绑定 A | A 运行 10 个，其余 10 个等 A。可以用 B 的新请求仍可执行 |
+| 只有 A 支持该模型 | 最多运行 10 个。不会把不支持的模型发给 B |
+| CPA 因上游错误改选 B | 释放 A 的名额，重新检查 B。B 已满时，继续使用这轮请求剩余的等待时间 |
+
+- CPA 负责决定可用账号、优先级、权重、模型匹配、会话绑定与故障切换。开启单账号限制后，插件在 CPA 为 Codex 新建或更换绑定时可以建议有空位的候选。多个同优先级可用候选交给 CPA 处理。每次发往上游前再检查实际选中的凭据。没有会话标识、未启用会话亲和或已绑定单个账号时，总容量可能用不满。
+- 等待全局和单账号名额共用一个队列和一份时间预算。能执行的请求按到达顺序补位。超时或队满返回 429，WebSocket 可能需要重连。开启单账号限制但无法确认请求或凭据时，插件也会拒绝，并单独计数。
+- **计数范围为同一个 CPA 进程内的一份上游凭据**。同一账号导入多份凭据、运行多个 CPA 实例或通过其他客户端直连时，流量会分别计算。并发限制无法替代 RPM、TPM、上游额度或使用政策。
+- 插件通过 CPA 原生 ABI v2 加载，无额外端口、数据库或 Redis。请使用支持插件的 CPA 构建，避开 `no-plugin` 发行包。
 
 ## 安装
 
 ### 从插件商店安装
 
-在支持插件的管理面板里搜索 `cpa-queue`、`CPA Queue`、`并发限制` 或 `请求排队`。如果默认的商店还未收录，可把本仓库的 [registry.json](https://raw.githubusercontent.com/liao-hao/cpa-queue/main/registry.json) 加到现有的插件商店源，再刷新商店。请合并配置，保留原有插件和其他源。
+已收录到 [CLIProxyAPI 插件商店](https://github.com/router-for-me/CLIProxyAPI-Plugins-Store/pull/502)。在支持插件的管理面板里搜索 `cpa-queue`、`CPA Queue`、`并发限制` 或 `请求排队`。如果使用自建的商店源，也可以把本仓库的 [registry.json](https://raw.githubusercontent.com/liao-hao/cpa-queue/main/registry.json) 加到现有的插件商店源，再刷新商店。请合并配置，保留原有插件和其他源。
 
 ```yaml
 plugins:
@@ -34,7 +46,7 @@ plugins:
 ### 手动安装
 
 1. 在 [Releases](https://github.com/liao-hao/cpa-queue/releases/latest) 下载与 **CPA 所在系统和架构** 匹配的 ZIP 以及 `checksums.txt`。在 Linux 上可用 `sha256sum --check --ignore-missing checksums.txt` 检查已下载的包。
-2. 将压缩包根目录的库放进 CPA 的插件目录。以下路径以默认的 `plugins` 目录为例。同一版本只保留一份库，避免同时加载多个副本。
+2. 将压缩包根目录的库放进 CPA 的插件目录。以下路径以默认的 `plugins` 目录为例。插件目录只保留一份要加载的库。备份旧版时放到扫描目录之外。
 3. 在现有配置中合并下方的插件参数。重启 CPA 会中断当前连接，请安排合适的时间。启动后确认出现 `plugin registered plugin_id=cpa-queue`，并检查面板中的实际限制值。
 
 | 平台 | 动态库相对路径 |
@@ -57,6 +69,7 @@ plugins:
             enabled: true
             priority: 100
             max_concurrency: 10
+            max_account_concurrency: 0
             max_queue: 10
             wait_timeout: 5s
             timezone: "Asia/Shanghai"
@@ -65,6 +78,7 @@ plugins:
 | 参数 | 默认值 | 含义 |
 |---|---|---|
 | `max_concurrency` | `10` | 执行上限，1 到 1000 |
+| `max_account_concurrency` | `0` | 0 关闭。1 到 1000 为每份上游凭据的并发上限 |
 | `max_queue` | `10` | 等待名额，0 到 1000 |
 | `wait_timeout` | `5s` | 等待上限，0 到 30 秒，支持 `500ms` 等整毫秒时长 |
 | `timezone` | `UTC` | 当天统计使用的 IANA 时区，修改后重置当日统计 |
@@ -74,17 +88,21 @@ plugins:
 
 ## CPAMP 面板
 
-打开左侧 **并发队列 · Queue**，也可从插件管理打开菜单。使用 CPAMP 完整模式时，输入 **CPAMP 管理员密钥**。直接使用 CPA 时，通过 HTTPS 访问 `/v0/resource/plugins/cpa-queue/dashboard`，使用 CPA 管理密钥。请保护管理入口，优先使用 HTTPS。
+打开左侧 **并发队列 · Queue**，也可从插件管理打开菜单。
 
+- 在支持宿主授权的同源 CPAMP 完整版内，插件沿用当前登录。退出 CPAMP 会撤销该授权。CPAMP 1.14.14 原版未提供此接口，可由管理员安装[可选的面板适配器](integrations/cpamp-v1/README.md)。单独安装队列插件不会替换管理面板。
+- 没有宿主授权时，完整版使用 **CPAMP 管理员密钥**。独立访问 CPA 时应通过 HTTPS 打开 `/v0/resource/plugins/cpa-queue/dashboard`，使用 CPA 管理密钥。请保护管理入口，优先使用 HTTPS。
+- 上游账号默认显示凭证邮箱，点击 **脱敏** 同时隐藏账号列表和请求表中的完整邮箱。点击 **取消脱敏** 可恢复显示。当前标签页记住开关。没有邮箱的凭证显示 12 位编号，多份凭据共用邮箱时附加编号后四位。
 - 面板可见时每 2 秒刷新，可暂停。趋势图记录 5 秒内的峰值，支持查看最近 5、15、30 分钟。
 - “正在执行”和“正在排队”显示模型、调用方和耗时。点击调用方可编辑备注。编号来自 CPA 提供的匿名标识，只作区分，请勿在备注中填写 API Key。备注保存在插件配置里，与 CPAMP 用量页的备注独立。
 - “排队记录”保留最近 50 次排队结果或拒绝。平均等待只统计排队后成功放行的请求。今日统计从当天零点或最近一次启动开始，重启或重新加载动态库会清空内存记录。
-- 资源页面只包含静态界面。运行数据由已认证的 `GET /v0/management/cpa-queue/status` 提供，设置通过 CPA 自带的 `PATCH /v0/management/plugins/cpa-queue/config` 写入。页面不读取宿主保存的登录凭据，不把密钥写进浏览器存储。插件声明无需请求正文，不记录提示词、原始 Key 或请求头。
+- 资源页面只包含静态界面。运行数据来自已认证的 `GET /v0/management/cpa-queue/status`。已登录的面板从 `GET /v0/management/cpa-queue/accounts` 读取账号编号和可用的邮箱，页面可见且持续刷新时约每两分钟更新一次。脱敏只影响显示，管理员接口仍返回邮箱。邮箱不写入插件配置、统计或浏览器存储。
+- 设置通过 CPA 自带的 `PATCH /v0/management/plugins/cpa-queue/config` 写入。页面不读取宿主保存的登录凭据，不把密钥写进浏览器存储。插件声明无需请求正文，不记录提示词、原始密钥或请求头。
 - 如果页面无法打开，检查反向代理是否将 `/v0/resource/plugins/` 和 `/v0/management/` 交给同一管理服务。配置无效时面板会提示，保留上次可用配置，首次加载则使用默认值。
 
 ## 验证和支持
 
-已在 CLIProxyAPI 8.1.33、8.1.35 上验证请求生命周期和管理接口，并在 CPAMP 1.14.14 界面测试。已运行 Linux amd64、macOS arm64 动态库，其余平台提供交叉编译包。插件加载或回调异常时 CPA 仍可能继续接收请求。升级后应确认注册状态并在隔离环境复测。客户端可能自动重试 429，WebSocket 也可能在错误后重连。
+v0.3.1 已在 CLIProxyAPI 8.1.37 的 Linux amd64 和 macOS arm64 构建上运行，另四个平台完成交叉编译和包检查。使用本机模拟上游验证了双账号并发上限、粘性会话重连、WebSocket 与 HTTP 混合流量、超时及设置热更新。CPAMP 1.14.14 的可选适配器经过浏览器验证。插件加载或回调异常时 CPA 仍可能继续接收请求。升级后应确认注册状态并在隔离环境复测。客户端可能自动重试 429，WebSocket 也可能在错误后重连。
 
 欢迎在 GitHub 点 Star、[提交反馈](https://github.com/liao-hao/cpa-queue/issues) 或贡献测试和翻译。请先移除日志、截图中的凭据和真实请求内容。
 
