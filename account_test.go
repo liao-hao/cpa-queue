@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
@@ -144,6 +145,46 @@ func TestBoundedConcurrentSelection(t *testing.T) {
 
 func twoCandidates() []pluginapi.SchedulerAuthCandidate {
 	return []pluginapi.SchedulerAuthCandidate{{ID: "A", Provider: "codex", Priority: 9}, {ID: "B", Provider: "codex", Priority: 5}}
+}
+
+func TestAdvisorRetryConsumesHint(t *testing.T) {
+	g := withAccountLimit(t, 3, 1, 1, time.Second)
+	if !g.admit("retry", "m", "", authKey("A")) {
+		t.Fatal("setup")
+	}
+	// No unbound requests remain, but CPA can still replace this binding.
+	if got := g.advise(twoCandidates()); !got.Handled || got.AuthID != "B" || len(g.hints) != 1 {
+		t.Fatalf("retry advice: %+v", got)
+	}
+	if !trySelected(g, "retry", "B") || len(g.hints) != 0 || len(g.active) != 1 ||
+		g.counts[authKey("A")] != 0 || g.counts[authKey("B")] != 1 {
+		t.Fatal("retry left a hint or held the wrong credential")
+	}
+}
+
+func TestAdvisorOnlyTrimsWhenWriting(t *testing.T) {
+	g := withAccountLimit(t, 3, 1, 1, time.Second)
+	g.acquire("one", "m", "")
+	now := time.Now()
+	g.hints = []bindingHint{{authKey("A"), now.Add(-time.Second)}, {authKey("B"), now.Add(time.Minute)}}
+	before := slices.Clone(g.hints)
+	mixed := twoCandidates()
+	mixed[1].Provider = "other"
+	tied := twoCandidates()
+	tied[1].ID, tied[1].Priority = "C", tied[0].Priority
+	for _, candidates := range [][]pluginapi.SchedulerAuthCandidate{mixed, tied} {
+		if g.advise(candidates).Handled || !slices.Equal(g.hints, before) {
+			t.Fatal("pass changed pending hints")
+		}
+	}
+	if g.advise(twoCandidates()).Handled || len(g.hints) != 1 || g.hints[0].key != authKey("A") {
+		t.Fatal("expected only the new top-tier hint")
+	}
+	g.complete("one")
+	g.hints = before
+	if g.advise(twoCandidates()).Handled || g.hints != nil {
+		t.Fatal("idle gate retained hints")
+	}
 }
 
 func TestNativeRoutingAndBurst(t *testing.T) {

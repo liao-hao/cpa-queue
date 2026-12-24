@@ -19,7 +19,12 @@ const allowedFields = new Set([
 
 function validPatch(body: unknown): body is string {
   if (typeof body !== 'string' || body.length > 512 * 1024) return false;
-  const data: unknown = JSON.parse(body);
+  let data: unknown;
+  try {
+    data = JSON.parse(body);
+  } catch {
+    return false;
+  }
   if (!data || typeof data !== 'object' || Array.isArray(data)) return false;
   const fields = Object.entries(data);
   return (

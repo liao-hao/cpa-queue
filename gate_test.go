@@ -103,6 +103,30 @@ func TestWaitDeadlineAndHotReload(t *testing.T) {
 		}
 	})
 }
+func TestDrainExpiresTailAtCapacity(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := configured(t, 1, 2, 5*time.Second)
+		g.acquire("active", "", "")
+		head := enqueue(g, "head")
+		g.reload([]byte("max_concurrency: 1\nmax_queue: 2\nwait_timeout: 100ms"))
+		tail := enqueue(g, "tail")
+		// Simulate a timer callback that has yet to run at the deadline.
+		g.pending["tail"].Value.(*waiter).timer.Stop()
+		time.Sleep(100 * time.Millisecond)
+		g.mu.Lock()
+		g.drain(time.Now())
+		g.mu.Unlock()
+		synctest.Wait()
+		if len(tail) != 1 || <-tail || len(head) != 0 || g.queue.Len() != 1 || g.history.day.TimedOut != 1 {
+			t.Fatal("expired tail still occupies queue capacity")
+		}
+		g.complete("active")
+		if !<-head {
+			t.Fatal("live head was dropped")
+		}
+	})
+}
+
 func TestNoSlotAfterDeadline(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		g := configured(t, 1, 1, time.Second)
@@ -168,6 +192,29 @@ func TestReloadValidation(t *testing.T) {
 		t.Fatal("default config")
 	}
 }
+func TestTimezoneAndAliasBoundaries(t *testing.T) {
+	c := defaults()
+	for _, zone := range []string{"Local", "local", "LOCAL", "LoCaL"} {
+		c.Timezone = zone
+		if _, err := c.location(); err == nil {
+			t.Fatal("accepted local timezone")
+		}
+	}
+	c.Timezone = "UTC"
+	for _, label := range []string{"task-1", "helpdesk-ops@example.com", "risk-v1", "task-123456", "sk-short"} {
+		c.Aliases = map[string]string{"abcdefabcdef": label}
+		if _, err := c.location(); err != nil || modelLabel(label) != label {
+			t.Fatalf("ordinary name rejected: %s", label)
+		}
+	}
+	for _, label := range []string{"sk-redacted", "team:SK-a_b-12", "组sk-123456"} {
+		c.Aliases = map[string]string{"abcdefabcdef": label}
+		if _, err := c.location(); err == nil || modelLabel(label) != "—" {
+			t.Fatal("sensitive name accepted")
+		}
+	}
+}
+
 func TestPrivateSnapshots(t *testing.T) {
 	g := newGate()
 	scope := strings.Repeat("ab", 32)

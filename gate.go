@@ -89,9 +89,7 @@ func (g *gate) drain(now time.Time) {
 		w := el.Value.(*waiter)
 		if !now.Before(w.req.deadline) {
 			g.finishWait(w, now, "timeout")
-		} else if len(g.active) >= g.cfg.Max {
-			break
-		} else if g.available(w.req.account) {
+		} else if len(g.active) < g.cfg.Max && g.available(w.req.account) {
 			g.finishWait(w, now, "admitted")
 		}
 		el = next

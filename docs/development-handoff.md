@@ -1,6 +1,6 @@
 # CPA Queue 开发交接
 
-基线为 [v0.3.2](https://github.com/liao-hao/cpa-queue/releases/tag/v0.3.2)。[用户配置](../README.md) · [构建与发布](../CONTRIBUTING.md) · [开发约定](../AGENTS.md)
+当前开发版本为 v0.3.3。[用户配置](../README.md) · [构建与发布](../CONTRIBUTING.md) · [开发约定](../AGENTS.md)
 
 [GitHub Actions](../.github/workflows/ci.yml) 在普通推送和 PR 上跑 Go、浏览器及 Linux amd64 集成测试。手动运行或推送 `release/` 下的分支可演练五个平台（Linux 和 Windows 的 amd64、arm64 以及 macOS arm64），不会发布。各平台用真实 CPA 进程加载动态库，日志中的峰值来自本地模拟上游。只有推送与 `main.go` 版本相符的 `vX.Y.Z` 标签并通过全部检查，才会创建正式 Release。升级宿主或 Windows 编译器时同步更新[下载校验值](../scripts/ci_host.py)和工作流中的发布说明。
 
@@ -26,9 +26,9 @@ go test -race -run 'Test(QueuedDoesNotBlockOtherCredential|FailoverNoDoubleHold|
 
 1. `RequestInterceptBefore` 按请求 ID 申请全局名额。已有 `pinned_auth_id` 时一并检查对应凭据。空闲 WebSocket 不占名额。
 2. CPA 为 Codex 新建或替换绑定时可调用 `SessionBindingAdvisor`。插件只在 CPA 给出的可用候选里建议分流。最高优先级组均未满时保留 CPA 原生权重。组内有满号时，在仍有名额的最高优先级组中比较实际占用与未确认的绑定提示之和，选择负载最低的凭据。并发选号时的短期提示仅供估算，不能据此放行。
-3. `RequestInterceptAfter` 根据 `selected_auth_id` 在同一把锁下核验上限。重试换号时先释放旧名额。开启单账号限制时，无法确认请求或凭据会拒绝并计入 `unavailable`。
+3. `RequestInterceptAfter` 根据 `selected_auth_id` 在同一把锁下核验上限。同一请求重试换号时，先释放旧名额，再消费新凭据的绑定提示。开启单账号限制时，无法确认请求或凭据会拒绝并计入 `unavailable`。
 4. 满额请求共用一个队列。等待凭据时让出全局名额，按到达顺序放行当前有资格执行的请求。多次等待累计消耗同一份预算。超时和队满返回 429，已开始生成的内容不受等待上限影响。
-5. `RequestComplete` 释放名额或取消等待并唤醒后续请求。重复回调不能重复扣减。降低上限保留已运行请求，已有等待者保留原截止时间。
+5. `RequestComplete` 释放名额或取消等待并唤醒后续请求。重复回调不能重复扣减。降低上限保留已运行请求，已有等待者保留原截止时间。即使全局满额也会扫描到队尾，清理已超时的请求。
 
 计数范围为单个 CPA 进程内的凭据 ID。同一邮箱导入两份凭据会分开计数。内部使用完整摘要，展示用 12 位编号。发行默认值是全局 10、单凭据 0（关闭）、队列 10、等待 5 秒、UTC。
 
@@ -47,7 +47,7 @@ go test -race -run 'Test(QueuedDoesNotBlockOtherCredential|FailoverNoDoubleHold|
 
 **保留 CPA 的绑定决策。** 早期完整调度器原型在满载时干扰了绑定查询，出现过续轮改投其他凭据或直接断开的情况。当前方案只在建立或更换绑定时提供建议。会话复用会刷新绑定有效期。排查时对照目标版本的 [绑定选择](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.37/sdk/cliproxy/auth/selector.go#L2828-L2910) 和 [WebSocket 重试](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.37/sdk/api/handlers/openai/openai_responses_websocket.go#L1358-L1395)。
 
-**三账号回归（v0.3.2）**　CPA 的[默认候选池](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.37/sdk/cliproxy/auth/selector.go#L2021) 不知道插件的本地占用。优先级为 9、5、5 时，主号满载后若因两个备号同级而放弃建议，新会话仍会选到主号。修复后同一批 20 个新请求实测分配为 10、5、5。集成测试还覆盖了三个账号同级、其中一个已满的情况。所有候选都满时，交回 CPA 选号并沿用原队列。
+**三账号回归**　CPA 的[默认候选池](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.37/sdk/cliproxy/auth/selector.go#L2021) 不知道插件的本地占用。优先级为 9、5、5 时，主号满载后若因两个备号同级而放弃建议，新会话仍会选到主号。修复后同一批 20 个新请求实测分配为 10、5、5。集成测试还覆盖了三个账号同级、其中一个已满的情况。所有候选都满时，交回 CPA 选号并沿用原队列。
 
 ## 资源基线
 
@@ -67,5 +67,5 @@ Linux amd64、CPA 8.1.37、Candy 0.4.10、开启请求日志，客户端与模�
 - 面板按短编号合并状态和目录，尚未使用的已启用凭据也会显示。目录过滤 `disabled=true` 或 `status=disabled` 的记录。可选字段 `provider` 只返回已知供应商的显示名，`openai-compatible-*` 统一显示为 `OpenAI Compatible`，`kind` 只取宿主 `account_type` 中的 `api_key` 或 `oauth`。宿主的 `account` 可能包含完整密钥，禁止透传。缺少邮箱时保留短编号，不能据此推断凭据类型。
 - CPAMP 通过同源宿主接口代发请求。反复要求密钥时先核对宿主是否支持 `__CPAMP_PLUGIN_HOST__`。原版 1.14.14 需单独部署匹配的适配页，插件 ZIP 不含宿主页面。不要从父页面存储复制密钥。配置保存使用 CPA 的 `PATCH /v0/management/plugins/cpa-queue/config`，写入前检查冲突，写入后核对生效值。
 - [集成测试](../tests/integration.py) 用较小的上限复现关键行为，包含真实 CPA 进程和模拟上游。[浏览器测试](../tests/browser.py) 使用合成数据。上面的完整规模压测与 OAuth 故障实验是历史专项验证，常规测试不会自动重跑全部场景。
-- SDK 依赖为 v8.1.33，v0.3.2 的实测宿主为 8.1.37。升级先确认原生插件 ABI v2 支持，再核对已注册、实际生效、版本和模拟上游峰值。仅检查进程存活可能漏掉注册失败。替换动态库会清空内存统计。
+- SDK 依赖为 v8.1.33，v0.3.3 的实测宿主为 8.1.37。升级先确认原生插件 ABI v2 支持，再核对已注册、实际生效、版本和模拟上游峰值。仅检查进程存活可能漏掉注册失败。替换动态库会清空内存统计。
 - [官方商店](https://github.com/router-for-me/CLIProxyAPI-Plugins-Store/pull/502) 按 GitHub 最新正式 Release 解析版本。若已安装版本可见而商店版本为空，先查重复源。手动安装且同 ID 来自多个源时，[CPA 可能跳过版本检查](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.37/internal/api/handlers/management/plugin_store.go#L812-L826)。

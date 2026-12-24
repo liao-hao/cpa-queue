@@ -79,6 +79,14 @@ describe('CPA Queue host permissions', () => {
     expect(setup(changes).host).toBeUndefined();
   });
 
+  it('denies malformed JSON patches before forwarding them', async () => {
+    const { host, caller, fetcher } = setup();
+    await expect(
+      host.request(caller, { target: 'config', method: 'PATCH', body: '{"max_queue":' })
+    ).rejects.toThrow('Queue host access unavailable');
+    expect(fetcher).not.toHaveBeenCalled();
+  });
+
   it('authorizes only status and plugin settings for the current queue document', async () => {
     const { host, caller, fetcher, frame, cleanup, unsubscribe } = setup();
     const ctx = host.getBridgeContext(caller);

@@ -4,7 +4,7 @@
 
 **CLIProxyAPI（CPA）并发限制与请求排队插件**。Codex WebSocket 长连接只在一轮生成期间占用名额，空闲连接不占用。HTTP、SSE 与 WebSocket 请求共享同一个进程级上限。可按上游账号单独限流，在 CPAMP（CPA Manager Plus）查看每个账号的执行数、排队数与峰值，在线调整设置。
 
-**兼容性**　CPA Queue v0.3.2 已在 CLIProxyAPI **8.1.37** 上验证，需使用支持原生插件 ABI v2 的版本。
+**兼容性**　CPA Queue v0.3.3 已在 CLIProxyAPI **8.1.37** 上验证，需使用支持原生插件 ABI v2 的版本。
 
 macOS 仅支持 Apple Silicon，因为在 `darwin/amd64` 上，Go `c-shared` 插件和 Go 宿主共用固定的 TLS 槽位 `%gs:0x30`，加载时会发生冲突。
 
@@ -84,7 +84,7 @@ plugins:
 | `max_account_concurrency` | `0` | 0 关闭。1 到 1000 为每份上游凭据的并发上限 |
 | `max_queue` | `10` | 等待名额，0 到 1000 |
 | `wait_timeout` | `5s` | 等待上限，0 到 30 秒，支持 `500ms` 等整毫秒时长 |
-| `timezone` | `UTC` | 当天统计使用的 IANA 时区，修改后重置当日统计 |
+| `timezone` | `UTC` | 当天统计使用的 IANA 时区，不接受 `Local`，修改后重置当日统计 |
 | `caller_aliases` | 空 | 面板中 12 位调用方编号与显示名称的映射 |
 
 队列容量或等待上限设为 0 时，超出执行上限就立即拒绝。在线降低上限时，已放行的请求会继续完成，已排队的请求保留原截止时间。超大请求体仍可能占用 CPA 内存，建议从较短的队列开始观察。

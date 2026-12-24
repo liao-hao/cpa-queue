@@ -2,6 +2,7 @@ package main
 
 import (
 	"errors"
+	"regexp"
 	"strings"
 	"time"
 	_ "time/tzdata"
@@ -42,7 +43,7 @@ func (c config) location() (*time.Location, error) {
 		return nil, errors.New("max_queue must be 0..1000")
 	case c.Wait < 0 || c.Wait > 30*time.Second || c.Wait%time.Millisecond != 0:
 		return nil, errors.New("wait_timeout must be 0..30s in whole milliseconds")
-	case c.Timezone == "" || len(c.Timezone) > 80:
+	case c.Timezone == "" || len(c.Timezone) > 80 || strings.EqualFold(c.Timezone, "local"):
 		return nil, errors.New("expected an IANA timezone")
 	case len(c.Aliases) > 4096:
 		return nil, errors.New("too many caller aliases")
@@ -76,9 +77,14 @@ func callerCode(scope string) string {
 	return strings.Clone(scope[:12])
 }
 
+var skPattern = regexp.MustCompile(`(^|[^a-zA-Z0-9])[sS][kK]-[a-zA-Z0-9_-]{6,}`)
+
 func secretLike(s string) bool {
+	if skPattern.MatchString(s) {
+		return true
+	}
 	s = strings.ToLower(s)
-	return strings.Contains(s, "sk-") || strings.Contains(s, "bearer ") || strings.HasPrefix(s, "eyj") || strings.Contains(s, "ghp_") || strings.Contains(s, "github_pat_")
+	return strings.Contains(s, "bearer ") || strings.HasPrefix(s, "eyj") || strings.Contains(s, "ghp_") || strings.Contains(s, "github_pat_")
 }
 
 func modelLabel(model string) string {

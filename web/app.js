@@ -277,7 +277,7 @@
     session = 0,
     editing = null,
     saving = false;
-  let fmt, fmtZone;
+  let fmt, fmtZone, requestedZone;
   const api = "/v0/management/cpa-queue/status",
     directoryPath = "/v0/management/cpa-queue/accounts",
     configPath = "/v0/management/plugins/cpa-queue/config";
@@ -288,7 +288,8 @@
   };
   const shortTime = (ms, seconds = true) => {
     const zone = state.timezone;
-    if (!fmt || fmtZone !== zone) {
+    if (!fmt || requestedZone !== zone) {
+      requestedZone = zone;
       fmtZone = zone;
       try {
         fmt = new Intl.DateTimeFormat("en-GB", {
@@ -549,24 +550,21 @@
       timer = setTimeout(update, stale ? 8000 : 2000);
   }
   async function update() {
-    const current = session;
     if (!authorized() || document.hidden || paused || controller) return;
-    controller = new AbortController();
+    const ctrl = new AbortController();
+    controller = ctrl;
     try {
       // CPAMP validates its own admin key on built-in routes before forwarding.
       if (!state && plus && !bridge) {
         await request(configPath, {
-          signal: AbortSignal.any([
-            controller.signal,
-            AbortSignal.timeout(9500),
-          ]),
+          signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(9500)]),
         });
-        if (current !== session) return;
+        if (controller !== ctrl) return;
       }
       const data = await request(api, {
-        signal: AbortSignal.any([controller.signal, AbortSignal.timeout(9500)]),
+        signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(9500)]),
       });
-      if (current !== session) return;
+      if (controller !== ctrl) return;
       state = data;
       lastTime = performance.now();
       stale = false;
@@ -578,8 +576,7 @@
       render();
       if (performance.now() >= nextDirectoryRefresh) refreshDirectory();
     } catch (e) {
-      if (current !== session) return;
-      if (paused && e.name === "AbortError") return;
+      if (controller !== ctrl) return;
       if (
         e.message === "badKey" ||
         e.message === "sessionEnded" ||
@@ -596,7 +593,7 @@
         set("connecting", t("connectingRetry"));
       }
     } finally {
-      if (current === session) {
+      if (controller === ctrl) {
         controller = null;
         schedule();
       }
@@ -620,8 +617,10 @@
   $("refresh").onclick = () => {
     paused = !paused;
     clearTimeout(timer);
-    if (paused) controller?.abort();
-    else update();
+    if (paused) {
+      controller?.abort();
+      controller = null;
+    } else update();
     render();
   };
   function meter(id, count, max) {
@@ -932,10 +931,9 @@
     const now =
       state.now +
       (paused || stale ? 0 : Math.min(performance.now() - lastTime, 3000));
-    set(
-      "longest",
-      state.queue.length ? seconds(now - state.queue[0].at) : "0.0",
-    );
+    let longest = 0;
+    for (const r of state.queue) longest = Math.max(longest, now - r.at);
+    set("longest", seconds(longest));
     document
       .querySelectorAll("[data-since]")
       .forEach((n) => (n.textContent = human(now - Number(n.dataset.since))));
@@ -1282,7 +1280,9 @@
             !/^[0-9a-f]{12}$/.test(id) ||
             !label ||
             id in aliases ||
-            /sk-|bearer |^eyj|ghp_|github_pat_/i.test(label) ||
+            /(^|[^a-z0-9])sk-[a-z0-9_-]{6,}|bearer |^eyj|ghp_|github_pat_/i.test(
+              label,
+            ) ||
             /[\x00-\x1F\x7F]/.test(label)
           ) {
             $("aliases").open = true;

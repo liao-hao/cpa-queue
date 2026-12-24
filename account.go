@@ -75,11 +75,10 @@ func (g *gate) selectAccount(id string, a accountID) bool {
 	}
 	now := time.Now()
 	g.observe(now)
-	if r.account == noAccount {
-		g.consumeHint(a)
-	} else {
+	if r.account != noAccount {
 		g.release(r.account)
 	}
+	g.consumeHint(a)
 	r.account = a
 	if g.available(a) {
 		g.use(a)
@@ -115,38 +114,25 @@ func (g *gate) consumeHint(a accountID) {
 
 func (g *gate) advise(candidates []pluginapi.SchedulerAuthCandidate) pluginapi.SchedulerPickResponse {
 	var pass pluginapi.SchedulerPickResponse
-	if len(candidates) < 2 {
-		return pass
-	}
 	g.mu.Lock()
 	defer g.mu.Unlock()
-	cap := g.cfg.PerAccount
-	if cap == 0 || cap >= g.cfg.Max {
+	// A retry can replace a binding while still holding the old credential.
+	active := len(g.active)
+	if active == 0 {
+		g.hints = nil
 		return pass
 	}
-	unbound := len(g.active)
-	for _, n := range g.counts {
-		unbound -= n
-	}
-	if unbound <= 0 {
-		g.hints = nil
+	cap := g.cfg.PerAccount
+	if len(candidates) < 2 || cap == 0 || cap >= g.cfg.Max {
 		return pass
 	}
 
 	now := time.Now()
-	pending := g.hints[:0]
+	loads := make(map[accountID]int, len(g.hints))
 	for _, h := range g.hints {
 		if now.Before(h.until) {
-			pending = append(pending, h)
+			loads[h.key]++
 		}
-	}
-	if len(pending) >= unbound {
-		pending = pending[len(pending)-unbound+1:]
-	}
-	g.hints = pending
-	loads := make(map[accountID]int, len(pending))
-	for _, h := range pending {
-		loads[h.key]++
 	}
 
 	// CPA's fallback sees the original top tier, including locally full
@@ -192,9 +178,17 @@ func (g *gate) advise(candidates []pluginapi.SchedulerAuthCandidate) pluginapi.S
 	// Rotate equal loads using the admission sequence, without extra state.
 	best := &candidates[choices[g.sequence%uint64(len(choices))]]
 	chosen := authKey(best.ID)
-	// Bound speculative state by the number of unassigned requests. Never
-	// keep a hint after the final request has completed.
-	g.hints = append(g.hints, bindingHint{chosen, now.Add(15 * time.Second)})
+	// Only evict older hints when committing a new one.
+	pending := g.hints[:0]
+	for _, h := range g.hints {
+		if now.Before(h.until) {
+			pending = append(pending, h)
+		}
+	}
+	if len(pending) >= active {
+		pending = pending[len(pending)-active+1:]
+	}
+	g.hints = append(pending, bindingHint{chosen, now.Add(15 * time.Second)})
 	if !topFull {
 		return pass
 	}

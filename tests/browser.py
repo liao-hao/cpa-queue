@@ -96,7 +96,7 @@ def snapshot():
     )
     recent[6].update(waitMs=0, outcome="full")
     return {
-        "version": "0.3.2",
+        "version": "0.3.3",
         "now": now,
         "timezone": "Asia/Shanghai",
         "limit": 10,
@@ -229,6 +229,46 @@ async def linked_dashboard(browser, html):
     await frame.locator("#maskEmail").click()
     assert "studio@example.com" in await frame.locator("#accountRows").inner_text()
     await frame.locator("#refresh").click()
+    # Hold two status reads across pause/resume. The abandoned read finishes
+    # first and must neither mark the dashboard offline nor clear its successor.
+    result = await frame.locator("#refresh").evaluate(
+        """async button => {
+          const host = parent.__CPAMP_PLUGIN_HOST__
+          const original = host.request
+          const reads = []
+          host.request = (w, req) => req.path?.endsWith('/status')
+            ? new Promise(resolve => reads.push(resolve)) : original(w, req)
+          const tick = () => new Promise(resolve => setTimeout(resolve, 0))
+          button.click()
+          button.click()
+          button.click()
+          if (reads.length !== 2) throw Error('Resume did not refresh immediately')
+          reads[0]({ok:true, status:200, body:'{}'})
+          await tick()
+          const live = document.querySelector('#liveText').textContent
+          document.dispatchEvent(new Event('visibilitychange'))
+          if (reads.length !== 2) throw Error('Lost the current controller')
+          const data = structuredClone(parent.stats)
+          data.queue[2].at = data.now - 4200
+          data.timezone = 'Invalid/Zone'
+          let attempts = 0
+          const formatter = Intl.DateTimeFormat
+          Intl.DateTimeFormat = new Proxy(formatter, {
+            construct(target, args) {
+              if (args[1]?.timeZone === data.timezone) attempts++
+              return Reflect.construct(target, args)
+            }
+          })
+          reads[1]({ok:true, status:200, body:JSON.stringify(data)})
+          await tick()
+          button.click()
+          Intl.DateTimeFormat = formatter
+          host.request = original
+          return [live, attempts, document.querySelector('#longest').textContent]
+        }"""
+    )
+    assert result == ["Live", 1, "4.2"], result
+    assert "UTC" in await frame.locator("#since").inner_text()
     await page.evaluate("delete window.__CPAMP_PLUGIN_HOST__")
     await frame.locator("#signin").wait_for()
     assert not await frame.locator("#dashboard").is_visible()
@@ -378,15 +418,18 @@ async def test():
         await fit()
         await shot("mobile")
         await page.locator("#items button").first.click()
-        await page.locator("#aliasRows .alias-row input:nth-child(2)").first.fill(
-            "Local team"
-        )
+        label = page.locator("#aliasRows .alias-row input:nth-child(2)").first
+        await label.fill("team:SK-redacted")
+        await page.click("#save")
+        await page.locator("#formError").wait_for()
+        assert "caller_aliases" not in config
+        await label.fill("task-123456")
         await page.locator("#cfgQueue").fill("4")
         await page.locator("#cfgAccount").fill("7")
         await page.click("#save")
         await page.locator("#editor").wait_for(state="hidden")
         assert config["max_queue"] == 4 and list(config["caller_aliases"].values()) == [
-            "Local team"
+            "task-123456"
         ]
         assert config["max_account_concurrency"] == 7
         assert "account_aliases" not in config and "@example." not in str(config)
