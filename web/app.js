@@ -26,8 +26,8 @@
     moreAccounts: "查看全部 {0} 个账号",
     fewerAccounts: "收起",
     noAccounts: "暂无可用账号",
-    hostSession: "CPAMP 已登录",
-    sessionEnded: "面板登录已失效，请重新登录 CPAMP。",
+    panelSession: "已沿用面板登录",
+    sessionEnded: "管理面板登录已失效，请重新登录。",
     globalLimit: "全局并发上限",
     subtitle: "并发管理",
     settings: "队列设置",
@@ -39,9 +39,8 @@
     stale: "更新失败",
     unlock: "查看实时队列",
     enter: "进入面板",
-    privacy: "密钥仅在当前页面内存中使用，关闭后清除。",
-    plusHelp:
-      "输入 CPAMP 管理员密钥，查看并发和排队情况。此处只使用 CPAMP 的登录密钥。",
+    privacy: "队列面板仅在内存中使用密钥，锁定或离开时清除。",
+    plusHelp: "请输入登录当前 CPAMP 的管理员密钥。",
     cpaHelp: "使用当前 CPA 实例的管理密钥。请求只发往当前站点。",
     plain: "请使用 HTTPS 打开 CPA 管理页面。",
     private: "当前连接使用 HTTP，请只在受信任的私有网络中使用。",
@@ -82,7 +81,6 @@
     full: "直接拒绝",
     unavailable: "无法确认账号",
     unavailableCount: " · 未确认账号 {0}",
-    connectingRetry: "暂时未能读取队列，正在通过 CPAMP 重新连接…",
     canceled: "已取消",
     emptyActive: "当前没有执行中的请求",
     emptyQueue: "当前没有排队请求",
@@ -147,8 +145,8 @@
     moreAccounts: "Show all {0} accounts",
     fewerAccounts: "Show fewer",
     noAccounts: "No accounts available.",
-    hostSession: "Connected via CPAMP",
-    sessionEnded: "The panel session expired. Sign in to CPAMP again.",
+    panelSession: "Using panel sign-in",
+    sessionEnded: "Panel session ended. Sign in again.",
     globalLimit: "Global limit",
     subtitle: "Concurrency",
     settings: "Queue settings",
@@ -161,8 +159,7 @@
     unlock: "View the live queue",
     enter: "Open dashboard",
     privacy: "The key stays in page memory until you leave or lock.",
-    plusHelp:
-      "Enter the admin key you use to sign in to CPAMP. Use only your CPAMP key here.",
+    plusHelp: "Enter the admin key you use to sign in to this CPAMP instance.",
     cpaHelp:
       "Use this CPA instance’s management key. Requests stay on this origin.",
     plain: "Open CPA over HTTPS to continue.",
@@ -204,7 +201,6 @@
     full: "Rejected",
     unavailable: "Account unavailable",
     unavailableCount: " · Unverified {0}",
-    connectingRetry: "Unable to read the queue. Reconnecting via CPAMP…",
     canceled: "Canceled",
     emptyActive: "No requests running",
     emptyQueue: "No requests waiting",
@@ -259,9 +255,9 @@
   let lang = navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
   const t = (key, ...args) =>
     (lang === "zh" ? zh : en)[key].replace(/\{(\d+)\}/g, (_, n) => args[n]);
-  let bridge = null,
-    accountsExpanded = false;
   let key = "",
+    panelSession = false,
+    accountsExpanded = false,
     plus = false,
     detected = false,
     state = null,
@@ -346,45 +342,64 @@
     lang = lang === "zh" ? "en" : "zh";
     labels();
   };
-  // The parent authorizes narrowly scoped calls. Do not read a parent
-  // store, persist an admin key or accept a credential supplied in the URL.
-  function currentHost() {
-    if (window.parent === window) return null;
-    try {
-      if (window.parent.location.origin !== location.origin) return null;
-      const host = window.parent.__CPAMP_PLUGIN_HOST__;
-      if (host?.version !== 1 || typeof host.request !== "function")
-        return null;
-      const ctx = host.getBridgeContext(window);
-      if (
-        ctx?.pluginId !== "cpa-queue" ||
-        ctx.mode !== "full-web" ||
-        !ctx.capabilities?.includes("host-request") ||
-        !ctx.capabilities.includes("plugin-routes")
-      )
-        return null;
-      return host;
-    } catch {
-      return null;
+  const panelAuth = "cli-proxy-auth";
+  function decodePanelAuth(raw) {
+    const prefix = raw.match(/^enc::(v[12])::/);
+    if (!prefix) return JSON.parse(raw);
+
+    // CPAMC and CPAMP use different v2 masks over the UTF-8 bytes.
+    const host = location.host;
+    const suffixes =
+      prefix[1] === "v1"
+        ? [host + "|" + navigator.userAgent]
+        : [host, "v2|" + host];
+    const binary = atob(raw.slice(prefix[0].length));
+    for (const suffix of suffixes) {
+      const mask = new TextEncoder().encode(
+        "cli-proxy-api-webui::secure-storage|" + suffix,
+      );
+      const bytes = Uint8Array.from(
+        binary,
+        (ch, i) => ch.charCodeAt(0) ^ mask[i % mask.length],
+      );
+      try {
+        return JSON.parse(
+          new TextDecoder("utf-8", { fatal: true }).decode(bytes),
+        );
+      } catch {}
     }
   }
-  const authorized = () => Boolean(bridge || key);
+  function readPanelKey() {
+    if (!secure && !plus) return "";
+    try {
+      const raw = localStorage.getItem(panelAuth);
+      if (!raw) return "";
+      const auth = decodePanelAuth(raw)?.state;
+      if (
+        typeof auth?.managementKey !== "string" ||
+        auth.isAuthenticated === false
+      )
+        return "";
+      // In direct mode the API and panel may belong to different sites.
+      for (const base of [auth.apiBase, auth.sessionPanelBase]) {
+        if (base === undefined || base === "") continue;
+        if (typeof base !== "string") return "";
+        const url = base.startsWith("/")
+          ? new URL(base, location.origin)
+          : new URL(base);
+        if (url.origin !== location.origin) return "";
+      }
+      return auth.managementKey.trim();
+    } catch {
+      return "";
+    }
+  }
   async function identify() {
     const generation = session;
-    if (parent !== window) {
-      // React may attach the host just after the frame document is ready.
-      for (const delay of [0, 40, 100, 200, 400, 800]) {
-        if (delay) await new Promise((resolve) => setTimeout(resolve, delay));
-        if (generation !== session) return;
-        bridge = currentHost();
-        if (bridge) {
-          plus = detected = true;
-          labels();
-          await update();
-          return;
-        }
-      }
-    }
+    detected = plus = false;
+    show("signin", false);
+    show("connecting", true);
+    let manager = false;
     try {
       const r = await fetch("/health", {
         cache: "no-store",
@@ -392,13 +407,17 @@
         redirect: "error",
         signal: AbortSignal.timeout(4000),
       });
-      plus = r.ok && (await r.json()).service === "cpa-manager-plus";
+      manager = r.ok && (await r.json()).service === "cpa-manager-plus";
     } catch {}
     if (generation !== session) return;
+    plus = manager;
     detected = true;
+    labels();
+    key = readPanelKey();
+    panelSession = Boolean(key);
+    if (key) return update();
     show("connecting", false);
     show("signin", true);
-    labels();
   }
   function notify(msg) {
     clearTimeout(toastTimer);
@@ -406,54 +425,21 @@
     toastTimer = setTimeout(() => show("toast", false), 3500);
   }
   async function request(path, options = {}) {
-    if (!authorized()) throw new Error("badKey");
+    if (!key) throw new Error("badKey");
     if (path !== api && path !== configPath && path !== directoryPath)
       throw new Error("failure");
-    const host = bridge;
-    let r;
-    if (host) {
-      const check = () => {
-        if (bridge !== host || currentHost() !== host)
-          throw new Error("sessionEnded");
-      };
-      check();
-      const request =
-        path === configPath ? { target: "config" } : { target: "route", path };
-      request.method = options.method || "GET";
-      request.timeoutMs = 9500;
-      if (options.body !== undefined) {
-        request.body = options.body;
-        request.headers = { "Content-Type": "application/json" };
-      }
-      if (options.signal?.aborted) throw options.signal.reason;
-      try {
-        r = await host.request(window, request);
-      } catch (e) {
-        check();
-        if (
-          e?.code === "unauthorized_caller" ||
-          e?.code === "bridge_unavailable"
-        )
-          throw new Error("sessionEnded");
-        throw new Error("failure");
-      }
-      check();
-      if (options.signal?.aborted) throw options.signal.reason;
-      if (r.status === 401 || r.status === 403) throw new Error("sessionEnded");
-    } else {
-      r = await fetch(path, {
-        cache: "no-store",
-        redirect: "error",
-        credentials: "omit",
-        mode: "same-origin",
-        headers: {
-          Authorization: "Bearer " + key,
-          ...(options.body ? { "Content-Type": "application/json" } : {}),
-        },
-        signal: AbortSignal.timeout(10000),
-        ...options,
-      });
-    }
+    const r = await fetch(path, {
+      cache: "no-store",
+      redirect: "error",
+      credentials: "omit",
+      mode: "same-origin",
+      headers: {
+        Authorization: "Bearer " + key,
+        ...(options.body ? { "Content-Type": "application/json" } : {}),
+      },
+      signal: AbortSignal.timeout(10000),
+      ...options,
+    });
     if (!r.ok)
       throw new Error(
         {
@@ -465,7 +451,7 @@
         }[r.status] || "failure",
       );
     if (options.method === "PATCH") return;
-    const obj = host ? JSON.parse(r.body) : await r.json();
+    const obj = await r.json();
     if (
       path === api &&
       (!Array.isArray(obj.series) || !Array.isArray(obj.active) || !obj.daily)
@@ -476,7 +462,6 @@
   const reason = (e) =>
     [
       "badKey",
-      "sessionEnded",
       "missing",
       "limited",
       "invalid",
@@ -493,7 +478,7 @@
     controller?.abort();
     controller = null;
     key = "";
-    bridge = null;
+    panelSession = false;
     accountsExpanded = false;
     state = null;
     show("connecting", false);
@@ -538,24 +523,25 @@
   $("signout").onclick = () => lock();
   window.addEventListener("pagehide", () => lock());
   window.addEventListener("pageshow", (event) => {
-    if (event.persisted && parent !== window) {
-      show("signin", false);
-      show("connecting", true);
-      identify();
-    }
+    if (event.persisted) identify();
+  });
+  window.addEventListener("storage", (event) => {
+    if (!panelSession || (event.key !== null && event.key !== panelAuth))
+      return;
+    if (readPanelKey() !== key) lock(t("sessionEnded"));
   });
   function schedule() {
     clearTimeout(timer);
-    if (authorized() && (state || bridge) && !paused && !document.hidden)
+    if (key && state && !paused && !document.hidden)
       timer = setTimeout(update, stale ? 8000 : 2000);
   }
   async function update() {
-    if (!authorized() || document.hidden || paused || controller) return;
+    if (!key || document.hidden || paused || controller) return;
     const ctrl = new AbortController();
     controller = ctrl;
     try {
       // CPAMP validates its own admin key on built-in routes before forwarding.
-      if (!state && plus && !bridge) {
+      if (!state && plus) {
         await request(configPath, {
           signal: AbortSignal.any([ctrl.signal, AbortSignal.timeout(9500)]),
         });
@@ -572,26 +558,16 @@
       show("signin", false);
       for (const id of ["live", "refresh", "signout", "settings", "dashboard"])
         show(id, true);
-      show("signout", !bridge);
       render();
       if (performance.now() >= nextDirectoryRefresh) refreshDirectory();
     } catch (e) {
       if (controller !== ctrl) return;
-      if (
-        e.message === "badKey" ||
-        e.message === "sessionEnded" ||
-        (!state && !bridge)
-      ) {
+      if (!state || e.message === "badKey") {
         lock(reason(e));
         return;
       }
       stale = true;
-      if (state) render();
-      else {
-        // A transient network error must not turn into a password prompt.
-        $("connecting").dataset.i = "connectingRetry";
-        set("connecting", t("connectingRetry"));
-      }
+      render();
     } finally {
       if (controller === ctrl) {
         controller = null;
@@ -612,7 +588,7 @@
   };
   document.addEventListener("visibilitychange", () => {
     clearTimeout(timer);
-    if (!document.hidden && authorized() && !paused) update();
+    if (!document.hidden && key && !paused) update();
   });
   $("refresh").onclick = () => {
     paused = !paused;
@@ -678,7 +654,7 @@
         s.version +
         " · " +
         t("scopeShort") +
-        (bridge ? " · " + t("hostSession") : ""),
+        (panelSession ? " · " + t("panelSession") : ""),
     );
     set(
       "sync",
@@ -745,7 +721,7 @@
       table();
     } catch (e) {
       if (current !== session) return;
-      if (e.message === "badKey" || e.message === "sessionEnded") {
+      if (e.message === "badKey") {
         lock(reason(e));
         return;
       }
@@ -946,9 +922,6 @@
   setInterval(() => {
     if (!paused && !stale) clocks();
   }, 250);
-  setInterval(() => {
-    if (bridge && currentHost() !== bridge) lock(t("sessionEnded"));
-  }, 1500);
   $("prev").onclick = () => {
     page--;
     table();
@@ -1235,8 +1208,7 @@
       focus?.children[1].focus();
     } catch (e) {
       if (current === session && opening === editorSession) {
-        if (e.message === "sessionEnded" || e.message === "badKey")
-          lock(reason(e));
+        if (e.message === "badKey") lock(reason(e));
         else message("formError", reason(e));
       }
     }
@@ -1339,8 +1311,7 @@
       throw new Error("pending");
     } catch (e) {
       if (current === session) {
-        if (e.message === "sessionEnded" || e.message === "badKey")
-          lock(reason(e));
+        if (e.message === "badKey") lock(reason(e));
         else message("formError", reason(e));
       }
     } finally {

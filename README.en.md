@@ -88,21 +88,21 @@ Set either queue capacity or wait timeout to zero to reject excess demand immedi
 
 Open **并发队列 · Queue** in the CPAMP sidebar or plugin manager.
 
-- A same-origin full CPAMP host with the plugin request bridge can reuse your manager login until sign-out. Stock CPAMP 1.14.14 needs the [optional host adapter](integrations/cpamp-v1/README.md) for this. Installing the plugin alone leaves the host panel untouched.
-- Without the bridge, enter the **CPAMP admin key** in full manager mode. For standalone CPA, use HTTPS to open `/v0/resource/plugins/cpa-queue/dashboard` and enter the CPA management key. Protect management access with HTTPS and appropriate network controls.
-
+- The dashboard can reuse credentials saved by stock CPAMP 1.14.14 or CPAMC 1.29.9. Both the panel and API must share the dashboard’s origin. Removing or changing the saved key locks a dashboard opened this way.
+- If no usable key is available or the initial connection fails, sign in manually. Use the **CPAMP admin key** in full manager mode. For direct CPA access, open `/v0/resource/plugins/cpa-queue/dashboard` over HTTPS and enter the CPA management key. HTTP is allowed only when the dashboard detects the full CPAMP manager. Use it only on a trusted private network.
+- The dashboard uses keys in memory only and never writes them to browser storage. **Lock dashboard** clears the current view and leaves your manager login intact. Reopening the dashboard can sign you in again.
 - The account list and request tables show recognized providers, for example `Codex · studio@example.com` and `Gemini · API Key · 123456789abc`. Named OpenAI-compatible providers share the display name `OpenAI Compatible`. The list includes unused enabled credentials and shows running, waiting and peak counts. Credentials without an email use a 12-character ID. Duplicate emails get an ID suffix.
 - **Mask emails** hides addresses in both views while keeping the provider and credential type labels visible. **Show emails** restores addresses. The current tab remembers the toggle.
 - The dashboard refreshes every two seconds while visible. Pause updates at any time. Inspect five-second peaks over the last 5, 15 or 30 minutes.
 - View running and queued requests, including model, elapsed time and time left to wait. Select a caller to edit its label. IDs abbreviate CPA's opaque caller scope. Keep secrets out of labels. Plugin labels are independent of CPAMP usage aliases.
 - The last 50 queue outcomes and immediate rejections stay in memory. Average wait covers admitted waiters only. Daily stats start at midnight or plugin startup, whichever came later. Restarting or replacing the library clears history.
 - The public page is a static UI. Authenticated `GET /v0/management/cpa-queue/status` returns counters and short IDs. A separate management route, `GET /v0/management/cpa-queue/accounts`, returns IDs, recognized providers, credential types and available emails. The visible dashboard refreshes this mapping approximately every two minutes while polling. Masking affects display only. Authorized administrators can still retrieve the email list. The plugin keeps addresses out of configuration, statistics and browser storage.
-- Settings use CPA’s built-in `PATCH /v0/management/plugins/cpa-queue/config`. The page keeps a manually entered key in memory, never reads the parent app’s credentials and uses no external scripts. The plugin opts out of request bodies and does not log prompts, raw keys or headers.
+- Settings use CPA’s built-in `PATCH /v0/management/plugins/cpa-queue/config`. The plugin opts out of request bodies and does not log prompts, raw keys or headers.
 - Reverse proxies should forward both `/v0/resource/plugins/` and `/v0/management/` to the same management service. Invalid settings show a warning and retain the last good configuration, or defaults on first start.
 
 ## Compatibility and support
 
-GitHub Actions ran CPA 8.1.37 with the plugin on all five platforms listed above. Local mock upstreams exercised two- and three-credential admission, sticky WebSocket reconnects, mixed HTTP/WS traffic, timeouts and live configuration. The optional CPAMP 1.14.14 host adapter was tested in Chrome. The plugin requires no additional server, database or Redis. CPA can continue accepting traffic after a plugin load or callback failure. Check registration and verify limits with a local test upstream after upgrades. Clients may retry 429 responses or reconnect their WebSockets.
+GitHub Actions ran CPA 8.1.37 with the plugin on all five platforms listed above. Local mock upstreams exercised two- and three-credential admission, sticky WebSocket reconnects, mixed HTTP/WS traffic, timeouts and live configuration. The plugin requires no additional server, database or Redis. CPA can continue accepting traffic after a plugin load or callback failure. Check registration and verify limits with a local test upstream after upgrades. Clients may retry 429 responses or reconnect their WebSockets.
 
 Stars, [issues](https://github.com/liao-hao/cpa-queue/issues) and pull requests are welcome. Remove credentials and real prompt content from reports.
 

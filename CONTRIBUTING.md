@@ -22,13 +22,13 @@ python3 tests/browser.py
 
 Set `CHROME_CHANNEL=chrome` to use installed Chrome (the default) or install Chromium with `python3 -m playwright install chromium` and set `CHROME_CHANNEL=` to use that build. Set `SCREENSHOTS=docs` to regenerate the screenshots from synthetic fixtures.
 
-The integration test covers two different priorities, sticky WebSocket reconnects, spare capacity, configuration changes and the account list. Browser tests simulate both standalone sign-in and the host request bridge. The [optional CPAMP 1.14.14 adapter](integrations/cpamp-v1/README.md) has its own host permission tests. A manager rebuild is only needed for that integration.
+The integration test covers two different priorities, sticky WebSocket reconnects, spare capacity, configuration changes and the account list. The browser suite uses synthetic CPAMP 1.14.14 and CPAMC 1.29.9 records to test read-only sign-in, origin and transport checks, logout, manual fallback and dashboard controls. Only the tab’s email masking preference may be stored by the dashboard.
 
 Use `gofmt` for Go. Keep the UI self-contained, use the authenticated management route for live data, and never expose secrets on public resources. Include tests for changes to queue lifetimes, admission, cancellation or settings.
 
 ## GitHub Actions
 
-[Test and release](.github/workflows/ci.yml) runs the race tests, vet, browser tests and a Linux amd64 CPA integration test on branch pushes and pull requests. The browser suite tests the dashboard with a simulated CPAMP bridge. Keep running the separate adapter tests for host changes.
+[Test and release](.github/workflows/ci.yml) runs the race tests, vet, browser tests and a Linux amd64 CPA integration test on branch pushes and pull requests.
 
 For a release rehearsal, use **Actions → Test and release → Run workflow** or push a branch under `release/`. Both paths run the integration test on Linux and Windows (amd64 and arm64) and macOS (arm64), then package the five tested libraries. After a successful rehearsal, download the `release` artifact within seven days. Neither path publishes a release.
 

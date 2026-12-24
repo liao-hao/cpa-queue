@@ -1,6 +1,8 @@
 """Run the dashboard with synthetic data and optionally capture README images."""
 
 import asyncio
+import base64
+import json
 import os
 import random
 import secrets
@@ -10,7 +12,8 @@ from playwright.async_api import async_playwright
 
 ROOT = Path(__file__).resolve().parents[1]
 WEB = ROOT / "web"
-PAGE = "https://queue.example.invalid/v0/resource/plugins/cpa-queue/dashboard"
+DASHBOARD = "/v0/resource/plugins/cpa-queue/dashboard"
+PAGE = "https://queue.example.invalid" + DASHBOARD
 STATUS = "/v0/management/cpa-queue/status"
 DIRECTORY = "/v0/management/cpa-queue/accounts"
 MAIL = {
@@ -136,82 +139,168 @@ def snapshot():
     }
 
 
+# Watch even temporary writes. The simulated parent owns the auth record.
+WATCH_STORAGE = """
+if (location.pathname.endsWith('/dashboard')) {
+  window.authReads = 0
+  const storage = Storage.prototype
+  const read = storage.getItem
+  storage.getItem = function (name) {
+    if (name === 'cli-proxy-auth') window.authReads++
+    return read.call(this, name)
+  }
+  for (const method of ['setItem', 'removeItem', 'clear']) {
+    const original = storage[method]
+    storage[method] = function (name, value) {
+      if (!(this === sessionStorage && name === 'cpa-queue.maskEmail' &&
+            (method === 'removeItem' || (method === 'setItem' && value === '1'))))
+        console.error('Unexpected dashboard storage write')
+      return original.apply(this, arguments)
+    }
+  }
+}
+"""
+
+
+async def watch_storage(page, errors):
+    await page.add_init_script(WATCH_STORAGE)
+    page.on("pageerror", lambda err: errors.append(str(err)))
+
+    def check_write(msg):
+        if msg.text == "Unexpected dashboard storage write":
+            errors.append(msg.text)
+
+    page.on("console", check_write)
+
+
+def auth_record(state, encoding, host, user_agent):
+    data = json.dumps({"state": state, "version": 0}, ensure_ascii=False)
+    if encoding == "plain":
+        return data
+    suffix = {"cpamp": f"v2|{host}", "cpamc": host, "v1": f"{host}|{user_agent}"}[
+        encoding
+    ]
+    mask = f"cli-proxy-api-webui::secure-storage|{suffix}".encode()
+    payload = bytes(b ^ mask[i % len(mask)] for i, b in enumerate(data.encode()))
+    version = "v1" if encoding == "v1" else "v2"
+    return f"enc::{version}::" + base64.b64encode(payload).decode()
+
+
 async def linked_dashboard(browser, html):
-    # Exercise the documented host request contract. The iframe must work
-    # without any key or direct fetch, even if the host attaches a little late.
-    origin = "https://queue.example.invalid"
-    panel = origin + "/management.html"
     ctx = await browser.new_context(
         locale="en", viewport={"width": 1080, "height": 860}
     )
     page = await ctx.new_page()
     page.set_default_timeout(6000)
-    errors, direct = [], []
-    page.on("pageerror", lambda e: errors.append(str(e)))
+    errors, requests, writes = [], [], []
+    await watch_storage(page, errors)
+    token = secrets.token_hex(16)
+    stats = snapshot()
+    config = {
+        "max_concurrency": 10,
+        "max_account_concurrency": 6,
+        "max_queue": 10,
+        "wait_timeout": "5s",
+        "timezone": "Asia/Shanghai",
+    }
+    plus = True
+    failure = None
 
     async def serve(route):
-        if route.request.url == panel:
+        req = route.request
+        if req.url.endswith("/management.html"):
             return await route.fulfill(content_type="text/html", body="<main></main>")
-        if route.request.url == PAGE:
+        if req.url.endswith("/dashboard"):
             return await route.fulfill(
                 content_type="text/html; charset=utf-8", body=html
             )
-        if route.request.url.endswith((STATUS, CONFIG, DIRECTORY)):
-            direct.append(route.request.method)
-        return await route.abort()
+        if req.url.endswith("/health"):
+            assert "authorization" not in req.headers
+            return await route.fulfill(
+                json={"service": "cpa-manager-plus" if plus else "cpa"}
+            )
+        path = next(
+            (p for p in (STATUS, CONFIG, DIRECTORY) if req.url == origin + p), None
+        )
+        if not path:
+            if "authorization" in req.headers:
+                errors.append("Unexpected request with credentials")
+            return await route.abort()
+        requests.append(path)
+        if req.headers.get("authorization") != "Bearer " + token:
+            return await route.fulfill(status=401)
+        if failure and path == failure[0]:
+            return await route.fulfill(status=failure[1])
+        if req.method == "PATCH":
+            assert path == CONFIG
+            writes.append(list(req.post_data_json))
+            config.update(req.post_data_json)
+            stats["accountLimit"] = config["max_account_concurrency"]
+        return await route.fulfill(
+            json={STATUS: stats, CONFIG: config, DIRECTORY: MAIL}[path]
+        )
 
     await ctx.route("**/*", serve)
-    await page.goto(panel)
-    await page.evaluate(
-        """([url,status,data,directory,mail])=>{
-        window.stats=data
-        window.config={max_concurrency:10,max_account_concurrency:6,max_queue:10,wait_timeout:'5s',timezone:'Asia/Shanghai'}
-        window.writes=[]
-        window.openQueue=()=>{
-          document.querySelector('iframe')?.remove()
-          const el=document.createElement('iframe')
-          el.width=980;el.height=760;el.src=url
-          document.body.append(el)
-        }
-        window.link = () => {
-          const valid = w=>w===document.querySelector('iframe')?.contentWindow
-          window.__CPAMP_PLUGIN_HOST__={
-            version:1,getBridgeContext(w){
-              if(!valid(w)) return null
-              return {version:1,mode:'full-web',pluginId:window.other?'other':'cpa-queue',capabilities:['config','plugin-routes','host-request']}
-            },
-            async request(w, req){
-              if(!valid(w) || req.headers?.Authorization) throw Error('Invalid caller')
-              if(window.expired)return {status:401,ok:false,body:''}
-              if(window.unavailable)return {status:503,ok:false,body:''}
-              if(req.target==='route' && req.path===directory && req.method==='GET')
-                return {status:200,ok:true,body:JSON.stringify(mail)}
-              if(req.target==='route' && req.path===status && req.method==='GET'){
-                return {status:200,ok:true,body:JSON.stringify(stats)}
-              }
-              if(req.target!=='config'||req.path) throw Error('Unexpected request')
-              if(req.method==='PATCH'){
-                const obj=JSON.parse(req.body)
-                window.writes.push(Object.keys(obj))
-                Object.assign(config,obj)
-                stats.accountLimit=obj.max_account_concurrency
-                return {status:200,ok:true,body:''}
-              }
-              return {status:200,ok:true,body:JSON.stringify(config)}
-            }
-          }
-        }
-        openQueue()
-        setTimeout(window.link,90)
-    }""",
-        [PAGE, STATUS, snapshot(), DIRECTORY, MAIL],
-    )
+    host = "queue.example.invalid:8443"
+    origin = "http://" + host
+    await page.goto(origin + "/management.html")
+    ua = await page.evaluate("navigator.userAgent")
     frame = page.frame_locator("iframe")
+
+    async def save_record(encoding="plain", **fields):
+        # Multibyte data before the key exercises UTF-8 byte alignment.
+        state = {
+            "apiBase": origin + "/管理",
+            "managementKey": token,
+            "rememberPassword": True,
+            **fields,
+        }
+        raw = auth_record(state, encoding, host, ua)
+        await page.evaluate(
+            """raw => {
+          window.saved = raw
+          localStorage.setItem('cli-proxy-auth', raw)
+        }""",
+            raw,
+        )
+
+    async def open_queue(encoding="plain", **fields):
+        await page.evaluate("document.querySelector('iframe')?.remove()")
+        await save_record(encoding, **fields)
+        requests.clear()
+        await page.evaluate(
+            """url => {
+          const el = document.createElement('iframe')
+          el.width = 980
+          el.height = 760
+          el.src = url
+          document.body.append(el)
+        }""",
+            origin + DASHBOARD,
+        )
+
+    async def locked():
+        await frame.locator("#signin").wait_for()
+        assert not await frame.locator("#dashboard").is_visible()
+        assert not await frame.locator("#editor").is_visible()
+        assert await frame.locator("#accountRows .accountRow").count() == 0
+        assert "@example." not in await frame.locator("main").inner_html()
+        assert not await frame.locator("#key").input_value()
+
+    # The manager also works on trusted HTTP networks, after /health detection.
+    await open_queue(
+        "cpamp",
+        apiBase=origin,
+        sessionPanelBase=origin,
+        sessionMode="manager_embedded",
+        serverVersion="版本 🧪",
+    )
     await frame.locator("#dashboard").wait_for()
-    assert "CPAMP" in await frame.locator("#version").inner_text()
+    assert "Using panel sign-in" in await frame.locator("#version").inner_text()
     assert not await frame.locator("#signin").is_visible()
-    assert not await frame.locator("#signout").is_visible()
+    assert await frame.locator("#signout").is_visible()
     await frame.locator("#maskEmail").wait_for()
+    assert requests[:3] == [CONFIG, STATUS, DIRECTORY]
     assert "studio@example.com" in await frame.locator("#accountRows").inner_text()
     await frame.locator("#maskEmail").click()
     assert "studio@example.com" not in await frame.locator("main").inner_html()
@@ -219,8 +308,8 @@ async def linked_dashboard(browser, html):
     await frame.locator("#cfgAccount").fill("8")
     await frame.locator("#save").click()
     await frame.locator("#editor").wait_for(state="hidden")
-    assert "max_account_concurrency" in (await page.evaluate("window.writes"))[0]
-    await page.evaluate("window.openQueue()")
+    assert "max_account_concurrency" in writes[0]
+    await open_queue("cpamp", apiBase=origin, sessionPanelBase=origin)
     await frame.locator("#dashboard").wait_for()
     assert "8 per account" in await frame.locator("#accountPolicy").inner_text()
     await frame.locator("#maskEmail").wait_for()
@@ -232,23 +321,21 @@ async def linked_dashboard(browser, html):
     # Hold two status reads across pause/resume. The abandoned read finishes
     # first and must neither mark the dashboard offline nor clear its successor.
     result = await frame.locator("#refresh").evaluate(
-        """async button => {
-          const host = parent.__CPAMP_PLUGIN_HOST__
-          const original = host.request
+        """async (button, data) => {
+          const original = window.fetch
           const reads = []
-          host.request = (w, req) => req.path?.endsWith('/status')
-            ? new Promise(resolve => reads.push(resolve)) : original(w, req)
+          window.fetch = (path, options) => path.endsWith('/status')
+            ? new Promise(resolve => reads.push(resolve)) : original(path, options)
           const tick = () => new Promise(resolve => setTimeout(resolve, 0))
           button.click()
           button.click()
           button.click()
           if (reads.length !== 2) throw Error('Resume did not refresh immediately')
-          reads[0]({ok:true, status:200, body:'{}'})
+          reads[0]({ok:true, json:async () => ({})})
           await tick()
           const live = document.querySelector('#liveText').textContent
           document.dispatchEvent(new Event('visibilitychange'))
           if (reads.length !== 2) throw Error('Lost the current controller')
-          const data = structuredClone(parent.stats)
           data.queue[2].at = data.now - 4200
           data.timezone = 'Invalid/Zone'
           let attempts = 0
@@ -259,40 +346,125 @@ async def linked_dashboard(browser, html):
               return Reflect.construct(target, args)
             }
           })
-          reads[1]({ok:true, status:200, body:JSON.stringify(data)})
+          reads[1]({ok:true, json:async () => data})
           await tick()
           button.click()
           Intl.DateTimeFormat = formatter
-          host.request = original
+          window.fetch = original
           return [live, attempts, document.querySelector('#longest').textContent]
-        }"""
+        }""",
+        stats,
     )
     assert result == ["Live", 1, "4.2"], result
     assert "UTC" in await frame.locator("#since").inner_text()
-    await page.evaluate("delete window.__CPAMP_PLUGIN_HOST__")
-    await frame.locator("#signin").wait_for()
-    assert not await frame.locator("#dashboard").is_visible()
-    assert await frame.locator("#accountRows .accountRow").count() == 0
-    assert "@example." not in await frame.locator("main").inner_html()
-    assert not await frame.locator("#key").input_value()
-    await page.evaluate("window.link(); window.other=true; window.openQueue()")
-    await frame.locator("#signin").wait_for()
-    await page.evaluate(
-        "window.other=false; window.unavailable=true; window.openQueue()"
-    )
-    await frame.locator("#connecting[data-i=connectingRetry]").wait_for()
-    assert not await frame.locator("#signin").is_visible()
-    await page.evaluate("window.unavailable=false")
-    await frame.locator("#dashboard").wait_for(timeout=12000)
-    await page.evaluate("window.expired=true")
+    # Real cross-document storage events must lock even when polling is paused.
+    await save_record("cpamp", managementKey="")
+    await locked()
+    assert "session ended" in await frame.locator("#authError").inner_text()
+    await open_queue("cpamp")
+    await frame.locator("#maskEmail").wait_for()
+    await page.evaluate("localStorage.clear()")
+    await locked()
+    await open_queue("cpamp")
+    await frame.locator("#maskEmail").wait_for()
+    await save_record("cpamp", serverVersion="changed")
     await frame.locator("#settings").click()
-    await frame.locator("#signin").wait_for()
-    assert not await frame.locator("#editor").is_visible()
-    assert not await page.evaluate("localStorage.length || sessionStorage.length")
-    assert not errors and not direct, (errors, direct)
+    await frame.locator("#save:enabled").wait_for()
+    await save_record("cpamp", managementKey=secrets.token_hex(16))
+    await locked()
+
+    await open_queue("cpamp")
+    await frame.locator("#maskEmail").wait_for()
+    failure = (CONFIG, 401)
+    await frame.locator("#settings").click()
+    await locked()
+    failure = (CONFIG, 403)
+    await open_queue("cpamp")
+    await locked()
+    assert requests == [CONFIG]
+    failure = (STATUS, 503)
+    await open_queue("cpamp")
+    await locked()
+    assert requests == [CONFIG, STATUS]
+    failure = None
+    await frame.locator("#key").fill(token)
+    await frame.locator("#enter").click()
+    await frame.locator("#maskEmail").wait_for()
+    await page.evaluate("localStorage.clear()")
+    await frame.locator("#signout").click()
+    await locked()
+
+    # Plain HTTP without the manager must neither read nor submit a key.
+    plus = False
+    await open_queue("cpamc")
+    await locked()
+    assert await frame.locator("#key").is_disabled()
+    assert await frame.locator("#enter").is_disabled()
+    assert "HTTPS" in await frame.locator("#authHelp").inner_text()
+    assert await frame.locator("body").evaluate("() => window.authReads") == 0
+    assert not requests
+
+    origin = "https://" + host
+    await page.goto(origin + "/management.html")
+    for encoding, base in [("cpamc", origin + "/管理"), ("v1", "/"), ("plain", "")]:
+        # A Unicode space around the key must survive decoding and trim cleanly.
+        await open_queue(encoding, apiBase=base, managementKey="\u3000" + token)
+        await frame.locator("#maskEmail").wait_for()
+        assert await page.evaluate(
+            "localStorage.getItem('cli-proxy-auth') === window.saved"
+        )
+        assert requests[:2] == [STATUS, DIRECTORY]
+        assert await frame.locator("#signout").is_visible()
+    await frame.locator("#signout").click()
+    assert await page.evaluate(
+        "localStorage.getItem('cli-proxy-auth') === window.saved"
+    )
+    await save_record("cpamc")
+    await frame.locator("body").evaluate(
+        "() => document.dispatchEvent(new Event('visibilitychange'))"
+    )
+    await locked()
+    assert await frame.locator("body").evaluate("() => window.authReads") == 1
+    assert requests == [STATUS, DIRECTORY]
+    assert await page.evaluate("localStorage.length === 1 && !sessionStorage.length")
+
+    for fields in [
+        {"apiBase": "https://other.example.invalid"},
+        {"apiBase": "//other.example.invalid"},
+        {"apiBase": "http://" + host},
+        {"apiBase": "https://queue.example.invalid"},
+        {"apiBase": "invalid address"},
+        {"sessionPanelBase": "https://other.example.invalid"},
+        {"isAuthenticated": False},
+        {"managementKey": "  "},
+        {"managementKey": 123},
+    ]:
+        await open_queue("cpamc", **fields)
+        await locked()
+        assert not requests
+    await open_queue("cpamp", sessionMode="external_panel", sessionPanelBase=origin)
+    await frame.locator("#maskEmail").wait_for()
+    assert requests[:2] == [STATUS, DIRECTORY]
+    await page.evaluate("localStorage.setItem('cli-proxy-auth', 'enc::v2::!')")
+    await locked()
+    await open_queue("cpamc", managementKey=secrets.token_hex(16))
+    await locked()
+    await frame.locator("#authError").wait_for()
+    assert requests == [STATUS]
+    # Simulate a bfcache restore after the manager has updated its login.
+    await frame.locator("body").evaluate(
+        "() => dispatchEvent(new PageTransitionEvent('pagehide', {persisted:true}))"
+    )
+    await save_record("cpamc")
+    await frame.locator("body").evaluate(
+        "() => dispatchEvent(new PageTransitionEvent('pageshow', {persisted:true}))"
+    )
+    await frame.locator("#maskEmail").wait_for()
+    assert requests == [STATUS, STATUS, DIRECTORY]
+    assert not errors, errors
     await ctx.close()
     print(
-        "PASS CPAMP repeated visits, saved settings, revocation, host identity, network recovery and expiry"
+        "PASS read-only CPAMP/CPAMC login, transport, origin, logout, lock, recovery and settings"
     )
 
 
@@ -353,7 +525,7 @@ async def test():
         page.set_default_timeout(5000)
         await page.route("**/*", mock)
         errors = []
-        page.on("pageerror", lambda err: errors.append(str(err)))
+        await watch_storage(page, errors)
 
         async def shot(file):
             if os.getenv("SCREENSHOTS"):

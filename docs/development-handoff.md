@@ -14,7 +14,7 @@ macOS 仅支持 Apple Silicon，因为在 `darwin/amd64` 上，Go `c-shared` 插
 | 排队、超时、取消、热更新 | [gate.go](../gate.go)、[gate_test.go](../gate_test.go) | `admit`、`enqueue`、`drain`、`complete` |
 | 单账号上限、切号、粘性 | [account.go](../account.go)、[account_test.go](../account_test.go) | `advise` 给建议，`selectAccount` 核验实际凭据 |
 | 监控、账号邮箱 | [history.go](../history.go)、[directory.go](../directory.go) | `snapshot` 用短编号标识上游账号，`directory` 单独读取邮箱 |
-| 面板、登录态 | [web/app.js](../web/app.js)、[CPAMP 适配器](../integrations/cpamp-v1/README.md) | `currentHost`、`request`、`lock`、`refreshDirectory` |
+| 面板、登录态 | [web/app.js](../web/app.js)、[浏览器测试](../tests/browser.py) | `readPanelKey`、`identify`、`request`、`lock`、`refreshDirectory` |
 
 修改排队或切号逻辑时，可先跑这组定向回归，再按构建指南跑完整测试。
 
@@ -65,7 +65,9 @@ Linux amd64、CPA 8.1.37、Candy 0.4.10、开启请求日志，客户端与模�
 
 - 静态页面可匿名加载。状态和账号目录分别由认证接口 `/v0/management/cpa-queue/status`、`/v0/management/cpa-queue/accounts` 提供。未登录应返回 401 或 403。前者约每 2 秒刷新，后者约每 2 分钟调用一次 `host.auth.list`。脱敏仅改变显示，标签页只保存开关。
 - 面板按短编号合并状态和目录，尚未使用的已启用凭据也会显示。目录过滤 `disabled=true` 或 `status=disabled` 的记录。可选字段 `provider` 只返回已知供应商的显示名，`openai-compatible-*` 统一显示为 `OpenAI Compatible`，`kind` 只取宿主 `account_type` 中的 `api_key` 或 `oauth`。宿主的 `account` 可能包含完整密钥，禁止透传。缺少邮箱时保留短编号，不能据此推断凭据类型。
-- CPAMP 通过同源宿主接口代发请求。反复要求密钥时先核对宿主是否支持 `__CPAMP_PLUGIN_HOST__`。原版 1.14.14 需单独部署匹配的适配页，插件 ZIP 不含宿主页面。不要从父页面存储复制密钥。配置保存使用 CPA 的 `PATCH /v0/management/plugins/cpa-queue/config`，写入前检查冲突，写入后核对生效值。
+- 启动和从往返缓存恢复时先检查 `/health`。仅在 HTTPS 或识别为 `cpa-manager-plus` 时只读尝试 `localStorage` 中的 `cli-proxy-auth`。原版 [CPAMP 1.14.14](https://github.com/cpamp-hq/cpamp/blob/v1.14.14/apps/web/src/utils/encryption.ts) 与 [CPAMC 1.29.9](https://github.com/router-for-me/Cli-Proxy-API-Management-Center/blob/v1.29.9/src/utils/encryption.ts) 的 v2 字节混淆格式不同，也兼容 v1 和明文 JSON。插件从不保存密钥。
+- CPAMP 完整版的 `apiBase` 指向管理服务，直连模式和 CPAMC 指向 CPA。`sessionPanelBase` 是 CPAMP 面板地址。两个字段均须为空、缺省或同源。已退出、未记住密钥或初连失败时回到手动登录。完整版先验证配置接口，再取状态。自动登录时收到存储变更事件会重新核对密钥，失效或更换即锁定。手动锁定只清空当前页。
+- 配置保存使用 CPA 的 `PATCH /v0/management/plugins/cpa-queue/config`，写入前检查冲突，写入后核对生效值。
 - [集成测试](../tests/integration.py) 用较小的上限复现关键行为，包含真实 CPA 进程和模拟上游。[浏览器测试](../tests/browser.py) 使用合成数据。上面的完整规模压测与 OAuth 故障实验是历史专项验证，常规测试不会自动重跑全部场景。
 - SDK 依赖为 v8.1.33，v0.3.3 的实测宿主为 8.1.37。升级先确认原生插件 ABI v2 支持，再核对已注册、实际生效、版本和模拟上游峰值。仅检查进程存活可能漏掉注册失败。替换动态库会清空内存统计。
 - [官方商店](https://github.com/router-for-me/CLIProxyAPI-Plugins-Store/pull/502) 按 GitHub 最新正式 Release 解析版本。若已安装版本可见而商店版本为空，先查重复源。手动安装且同 ID 来自多个源时，[CPA 可能跳过版本检查](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.37/internal/api/handlers/management/plugin_store.go#L812-L826)。
