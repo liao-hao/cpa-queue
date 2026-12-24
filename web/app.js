@@ -121,8 +121,7 @@
     pending: "配置已提交，暂未确认生效。请重新打开设置核对。",
     conflict: "其他地方已修改配置，请关闭并重新打开设置。",
     warning: "配置无效，正在使用上次有效设置或默认值",
-    badAliases: "备注限 48 个字符，不能包含密钥或控制字符，最多设置 4096 条。",
-    checkAliases: "无法读取调用方密钥列表，未保存备注。请稍后重试。",
+    badAliases: "备注中不能包含密钥或控制字符，最多设置 4096 条。",
     view: "近 {0} 分钟的并发峰值。用左右方向键查看数据。",
     peakHint: "执行峰值",
     queueHint: "排队峰值",
@@ -242,10 +241,7 @@
       "Saved, but the new settings are not confirmed. Reopen settings to verify.",
     conflict: "Settings changed elsewhere. Reopen to refresh.",
     warning: "Invalid configuration. Using the last valid settings or defaults",
-    badAliases:
-      "Use up to 4096 labels of at most 48 characters, without secrets or control characters.",
-    checkAliases:
-      "Could not check labels against client keys. Nothing was saved. Try again later.",
+    badAliases: "Use up to 4096 labels without secrets or control characters.",
     view: "Peak concurrency for {0} minutes. Use arrow keys to inspect.",
     peakHint: "Running peak",
     queueHint: "Queue peak",
@@ -472,7 +468,6 @@
       "limited",
       "invalid",
       "badAliases",
-      "checkAliases",
       "conflict",
       "pending",
       "timeZoneWarning",
@@ -749,22 +744,10 @@
   }
   function unsafeLabel(label) {
     return (
-      (key && label.includes(key)) ||
       /(^|[^a-z0-9])sk-[a-z0-9_-]{6,}|bearer |^eyj|ghp_|github_pat_/i.test(
         label,
-      ) ||
-      /[\x00-\x1F\x7F]/.test(label)
+      ) || /[\x00-\x1F\x7F]/.test(label)
     );
-  }
-  async function callerKeys() {
-    const data = await request(keysPath);
-    const keys = data?.["api-keys"];
-    if (
-      !Array.isArray(keys) ||
-      !keys.every((k) => typeof k === "string" && k.trim())
-    )
-      throw new Error("checkAliases");
-    return [...new Set(keys.map((k) => k.trim()))];
   }
   // CPAMP indexes trimmed keys directly. CPA namespaces the same key before
   // hashing it. Keep only the short caller ID, safe label and masked hint.
@@ -774,9 +757,16 @@
       12,
     );
   }
-  function callerDirectory(values, items) {
+  function callerDirectory(keys, items) {
     const names = new Map(),
       result = new Map();
+    const values = [
+      ...new Set(
+        keys
+          .filter((k) => typeof k === "string" && k.trim())
+          .map((k) => k.trim()),
+      ),
+    ];
     for (const item of items) {
       const label = typeof item?.alias === "string" ? item.alias.trim() : "";
       if (!label || unsafeLabel(label) || typeof item.apiKeyHash !== "string")
@@ -802,13 +792,13 @@
     const current = session;
     nextCallerRefresh = Infinity;
     try {
-      const [values, aliases] = await Promise.all([
-        callerKeys(),
+      const [data, aliases] = await Promise.all([
+        request(keysPath),
         plus ? request(aliasesPath).catch(() => null) : null,
       ]);
       if (current !== session) return;
       const items = Array.isArray(aliases?.items) ? aliases.items : [];
-      const fresh = callerDirectory(values, items);
+      const fresh = callerDirectory(data["api-keys"], items);
       callers.clear();
       for (const [id, info] of fresh) if (info) callers.set(id, info);
       nextCallerRefresh =
@@ -1240,6 +1230,7 @@
         row = element("div", undefined, "alias-row");
         const label = element("input"),
           remove = element("button", "×");
+        label.maxLength = 48;
         label.autocomplete = "off";
         label.value = editing.aliases[id] || "";
         title(remove, t("remove"));
@@ -1265,9 +1256,6 @@
     show("noCallers", !editing.rows.size);
     return editing.rows.get(focusCode);
   }
-  function aliasStamp(aliases) {
-    return JSON.stringify(Object.entries(aliases || {}).sort());
-  }
   function configStamp(c) {
     return JSON.stringify([
       c.max_concurrency ?? 10,
@@ -1275,7 +1263,7 @@
       c.max_queue,
       c.wait_timeout,
       c.timezone,
-      aliasStamp(c.caller_aliases),
+      Object.entries(c.caller_aliases || {}).sort(),
     ]);
   }
   let editorSession = 0;
@@ -1363,8 +1351,8 @@
           if (!label) continue;
           if (
             !/^[0-9a-f]{12}$/.test(id) ||
-            Array.from(label).length > 48 ||
-            unsafeLabel(label)
+            unsafeLabel(label) ||
+            callers.has(callerID(label))
           ) {
             $("aliases").open = true;
             throw new Error("badAliases");
@@ -1375,6 +1363,9 @@
         return aliases;
       }
       const aliases = readLabels();
+      const fresh = await request(configPath);
+      if (current !== session) return;
+      if (configStamp(fresh) !== editing.stamp) throw new Error("conflict");
       const patch = {
         max_concurrency: limit,
         max_account_concurrency: accountLimit,
@@ -1382,28 +1373,8 @@
         wait_timeout: wait + "ms",
         timezone,
       };
-      if (aliasStamp(aliases) !== aliasStamp(editing.aliases)) {
-        // Use current keys only for this check. The display cache holds masked
-        // hints and cannot detect a key embedded in a longer label.
-        const labels = Object.values(aliases);
-        if (labels.length) {
-          const values = await callerKeys().catch(() => null);
-          if (current !== session) return;
-          if (!values) throw new Error("checkAliases");
-          if (
-            labels.some((label) =>
-              values.some((value) => label.includes(value)),
-            )
-          ) {
-            $("aliases").open = true;
-            throw new Error("badAliases");
-          }
-        }
-        patch.caller_aliases = labels.length ? aliases : null;
-      }
-      const fresh = await request(configPath);
-      if (current !== session) return;
-      if (configStamp(fresh) !== editing.stamp) throw new Error("conflict");
+      if (Object.keys(aliases).length || Object.keys(editing.aliases).length)
+        patch.caller_aliases = Object.keys(aliases).length ? aliases : null;
       await request(configPath, {
         method: "PATCH",
         body: JSON.stringify(patch),
@@ -1423,7 +1394,7 @@
           if (current !== session) return;
           const confirmed = await request(configPath);
           if (current !== session) return;
-          if (configStamp(confirmed) !== configStamp({ ...fresh, ...patch }))
+          if (configStamp(confirmed) !== configStamp(patch))
             throw new Error("conflict");
           state = s;
           lastTime = performance.now();

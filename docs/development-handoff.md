@@ -69,7 +69,7 @@ Linux amd64、CPA 8.1.37、Candy 0.4.10、开启请求日志，客户端与模�
 - CPAMP 完整版的 `apiBase` 指向管理服务，直连模式和 CPAMC 指向 CPA。`sessionPanelBase` 是 CPAMP 面板地址。两个字段均须为空、缺省或同源。已退出、未记住密钥或初连失败时回到手动登录。完整版先验证配置接口，再取状态。自动登录时收到存储变更事件会重新核对密钥，失效或更换即锁定。手动锁定只清空当前页。
 - 配置保存使用 CPA 的 `PATCH /v0/management/plugins/cpa-queue/config`，写入前检查冲突，写入后核对生效值。
 - 登录成功后，`refreshCallers` 从同源认证接口 `/v0/management/api-keys` 读取客户端密钥，仅 CPAMP 完整版同时读取 `/v0/management/api-key-aliases`。当前页每两分钟更新，失败时约 30 秒后重试。CPAMP 用去除首尾空白后的密钥摘要，CPA 用带命名空间的 [CallerScope](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.37/sdk/cliproxy/session/identity.go#L220-L228) 前 12 位。[sha256.js](../web/sha256.js) 来自 CPAMP 1.14.14，兼容私网 HTTP，与 app.js 一起嵌入并计算 CSP 摘要。
-- 面板只保留短编号、脱敏提示和可用备注，锁定时清空。显示顺序为插件备注、CPAMP 备注、脱敏密钥、短编号。设置按编号自动列出调用方，只有手填值进入 `caller_aliases`。非空备注有变动时，在提交前重新读取客户端密钥列表，逐项检查完整密钥是否出现在备注的任意位置。读取失败时中止保存。全部清空时提交 null，未改动时省略此字段。此校验仅适用于队列面板，不覆盖直接写入宿主配置的操作。
+- 面板只保留短编号、脱敏提示和可用备注，锁定时清空。显示顺序为插件备注、CPAMP 备注、脱敏密钥、短编号。设置按编号自动列出调用方，只有手填值进入 `caller_aliases`。测试需覆盖缺少管理权限、未安装 CPAMP、清空覆盖值和自动名称不回写。
 - [集成测试](../tests/integration.py) 用较小的上限复现关键行为，包含真实 CPA 进程和模拟上游。[浏览器测试](../tests/browser.py) 使用合成数据。上面的完整规模压测与 OAuth 故障实验是历史专项验证，常规测试不会自动重跑全部场景。
 - SDK 依赖为 v8.1.33，v0.3.4 的实测宿主为 8.1.37。升级先确认原生插件 ABI v2 支持，再核对已注册、实际生效、版本和模拟上游峰值。仅检查进程存活可能漏掉注册失败。替换动态库会清空内存统计。
 - [官方商店](https://github.com/router-for-me/CLIProxyAPI-Plugins-Store/pull/502) 按 GitHub 最新正式 Release 解析版本。若已安装版本可见而商店版本为空，先查重复源。手动安装且同 ID 来自多个源时，[CPA 可能跳过版本检查](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.37/internal/api/handlers/management/plugin_store.go#L812-L826)。

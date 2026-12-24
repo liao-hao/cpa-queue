@@ -343,25 +343,10 @@ async def linked_dashboard(browser, html):
     assert await frame.locator("#aliasRows span").first.inner_text() == "sk-ab••••8f2a"
     markup = await frame.locator("body").inner_html()
     assert not any(k in markup for k in keys)
-    # Check keys anywhere in a label, including keys added after the page loaded.
-    keys.append(secrets.token_hex(12))
-    for unsafe in (
-        keys[1],
-        "组" + keys[1] + "测试",
-        "A" + keys[-1] + "B",
-        "管理" + token,
-        "x" * 49,
-    ):
-        await frame.locator("#aliasRows input").first.fill(unsafe)
-        await frame.locator("#save").click()
-        await frame.locator("#formError").wait_for()
-        assert not writes
-    failure = (KEYS, 403)
-    await frame.locator("#aliasRows input").first.fill("Example")
+    await frame.locator("#aliasRows input").first.fill(keys[1])
     await frame.locator("#save").click()
-    await frame.locator("#formError").filter(has_text="Nothing was saved").wait_for()
+    await frame.locator("#formError").wait_for()
     assert not writes
-    failure = None
     await frame.locator("#aliasRows button").first.click()
     assert not await frame.locator("#aliasRows input").first.input_value()
     await frame.locator("#discard").click()
@@ -381,6 +366,14 @@ async def linked_dashboard(browser, html):
     await open_queue("cpamp")
     await first.filter(has_text=stats["active"][0]["caller"]).wait_for()
     await frame.locator("#maskEmail").wait_for()
+    # Manual labels work without the optional key directory.
+    await first.click()
+    await frame.locator("#save:enabled").wait_for()
+    await frame.locator("#aliasRows input").first.fill("Example")
+    await frame.locator("#save").click()
+    await frame.locator("#editor").wait_for(state="hidden")
+    assert config["caller_aliases"] == {stats["active"][0]["caller"]: "Example"}
+    assert requests.count(KEYS) == 1
     failure = None
     await open_queue("cpamp", apiBase=origin, sessionPanelBase=origin)
     await frame.locator("#dashboard").wait_for()
