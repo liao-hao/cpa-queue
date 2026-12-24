@@ -96,7 +96,7 @@ def snapshot():
     )
     recent[6].update(waitMs=0, outcome="full")
     return {
-        "version": "0.3.1",
+        "version": "0.3.2",
         "now": now,
         "timezone": "Asia/Shanghai",
         "limit": 10,
@@ -395,7 +395,9 @@ async def test():
         for section in ("queue", "active", "recent"):
             await page.click(f'[data-view="{section}"]')
             assert "@example." not in await page.content()
-            assert "Codex · s***@*** · c53e" in await page.locator("#items").inner_text()
+            assert (
+                "Codex · s***@*** · c53e" in await page.locator("#items").inner_text()
+            )
         assert gemini in await page.locator("#accountRows").inner_text()
         assert gemini in await page.locator("#items").inner_text()
         await page.click("#maskEmail")

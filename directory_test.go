@@ -24,6 +24,9 @@ func (h *directoryHost) Do(method string, in, out any, wait bool) error {
         {"id":"raw-private.json","provider":"codex","account_type":"oauth","email":"alice@example.invalid","name":"private","path":"private","note":"private"},
         {"id":"token-only","provider":"Gemini","account_type":"api_key","account":"should-not-appear@example.invalid"},
         {"id":"other","provider":"private-provider","account_type":"private-kind","email":"Private <private@example.invalid>"},
+        {"id":"named","provider":" OpenAI-Compatible-private-channel ","account_type":"api_key"},
+        {"id":"gem-cli","provider":"gemini-cli","account_type":"oauth"},
+        {"id":"status-only","status":" DISABLED ","disabled":false,"email":"disabled@example.invalid"},
         {"id":"disabled","disabled":true,"email":"disabled@example.invalid"},
         {"email":"missing-id@example.invalid"}
     ]}`), out)
@@ -49,13 +52,15 @@ func TestDirectoryIsAdminOnlyAndIndependent(t *testing.T) {
 	var data struct {
 		Accounts []credential `json:"accounts"`
 	}
-	if json.Unmarshal(r.Body, &data) != nil || len(data.Accounts) != 3 {
+	if json.Unmarshal(r.Body, &data) != nil || len(data.Accounts) != 5 {
 		t.Fatal("unexpected rows")
 	}
 	for i, want := range []credential{
 		{Code: authKey("raw-private.json").code(), Email: "alice@example.invalid", Provider: "Codex", Kind: "oauth"},
 		{Code: authKey("token-only").code(), Provider: "Gemini", Kind: "api_key"},
 		{Code: authKey("other").code()},
+		{Code: authKey("named").code(), Provider: "OpenAI Compatible", Kind: "api_key"},
+		{Code: authKey("gem-cli").code(), Provider: "Gemini CLI", Kind: "oauth"},
 	} {
 		if data.Accounts[i] != want {
 			t.Errorf("incorrect credential projection at row %d", i)

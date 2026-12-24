@@ -33,10 +33,10 @@ def port():
 
 
 class Upstream:
-    def __init__(self):
-        self.keys = [secrets.token_hex(15) for _ in range(2)]
-        self.running = [0, 0]
-        self.peaks = [0, 0]
+    def __init__(self, size):
+        self.keys = [secrets.token_hex(15) for _ in range(size)]
+        self.running = [0] * size
+        self.peaks = [0] * size
         self.active = self.peak = self.count = 0
         self.release = asyncio.Event()
 
@@ -122,9 +122,9 @@ async def until(check, seconds=10):
             await asyncio.sleep(0.05)
 
 
-async def run(base, stack, extra=None, *, two_accounts=False):
+async def run(base, stack, extra=None, *, priorities=(9,)):
     host_port, up = port(), port()
-    upstream = Upstream()
+    upstream = Upstream(len(priorities))
     app = web.Application()
     app.router.add_route("*", "/{tail:.*}", upstream.handle)
     runner = web.AppRunner(app)
@@ -200,6 +200,14 @@ async def run(base, stack, extra=None, *, two_accounts=False):
             "retry": {"request-retry": 0},
         },
         "api-keys": {
+            "openai-compatibility": [
+                {
+                    "name": "private-channel",
+                    "base-url": f"http://{HOST}:{up}",
+                    "models": [{"name": "compat-test"}],
+                    "keys": [{"api-key": secrets.token_hex(15)}],
+                }
+            ],
             "gemini": [
                 {
                     "name": "mock-gemini",
@@ -215,12 +223,10 @@ async def run(base, stack, extra=None, *, two_accounts=False):
                     "models": [{"name": MODEL, "alias": MODEL}],
                     "keys": [
                         {"api-key": k, "websockets": True, "priority": priority}
-                        for k, priority in zip(
-                            upstream.keys, (9, 5) if two_accounts else (9,)
-                        )
+                        for k, priority in zip(upstream.keys, priorities)
                     ],
                 }
-            ]
+            ],
         },
         "plugins": {
             "enabled": True,
@@ -343,6 +349,7 @@ async def run(base, stack, extra=None, *, two_accounts=False):
                 fixture["access_token"],
                 "fixture.json",
                 "synthetic-account",
+                "private-channel",
                 *upstream.keys,
             ]
         )
@@ -363,6 +370,7 @@ async def run(base, stack, extra=None, *, two_accounts=False):
         gemini = [a for a in accounts if a.get("provider") == "Gemini"]
         assert len(gemini) == 1 and gemini[0].get("kind") == "api_key"
         assert "email" not in gemini[0]
+        assert any(a.get("provider") == "OpenAI Compatible" for a in accounts)
         codes = {a["code"] for a in accounts}
     async with c.get(url + "/v0/management/plugins", headers=auth) as r:
         listing = await r.json()
@@ -386,7 +394,34 @@ async def run(base, stack, extra=None, *, two_accounts=False):
         s = await state()
         return len(s["active"]) == a and len(s["queue"]) == q
 
-    if two_accounts:
+    if len(priorities) == 3:
+        # Keep the first credential busy while two equally ranked peers are
+        # free. All three slots must be usable before any response completes.
+        await patch({"max_concurrency": 3, "max_account_concurrency": 1})
+
+        async def ready_for_three():
+            s = await state()
+            return s["limit"] == 3 and s["accountLimit"] == 1
+
+        async def reached(n):
+            return upstream.active == n and await counts(n, 0)
+
+        await until(ready_for_three)
+        jobs = [asyncio.create_task(turn())]
+        try:
+            await until(lambda: reached(1))
+            jobs.extend(asyncio.create_task(turn(ws)) for ws in (None, False))
+            await until(lambda: reached(3), seconds=2)
+        finally:
+            upstream.release.set()
+            results = await asyncio.gather(*jobs)
+        assert results == [200] * 3 and upstream.peaks == [1, 1, 1]
+        await until(lambda: counts(0, 0))
+        assert (await state())["daily"]["queued"] == 0
+        print("PASS tied peers under load", priorities, flush=True)
+        return
+
+    if len(priorities) == 2:
         # Warm two sockets on the preferred credential. While its two slots
         # are occupied, bound turns should wait without blocking new sessions.
         await patch(
@@ -517,10 +552,10 @@ async def run(base, stack, extra=None, *, two_accounts=False):
 
 
 async def main(extra=None):
-    for two_accounts in [False] if extra else [False, True]:
+    for priorities in [(9,)] if extra else [(9,), (9, 5), (9, 5, 5), (9, 9, 9)]:
         with tempfile.TemporaryDirectory(prefix="cpa-queue-") as tmp:
             async with contextlib.AsyncExitStack() as stack:
-                await run(Path(tmp), stack, extra, two_accounts=two_accounts)
+                await run(Path(tmp), stack, extra, priorities=priorities)
 
 
 if __name__ == "__main__":

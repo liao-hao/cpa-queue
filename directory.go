@@ -20,6 +20,7 @@ type authList struct {
 		Email       string `json:"email"`
 		Provider    string `json:"provider"`
 		AccountType string `json:"account_type"`
+		Status      string `json:"status"`
 		Disabled    bool   `json:"disabled"`
 	} `json:"files"`
 }
@@ -35,7 +36,19 @@ type credential struct {
 var providerNames = map[string]string{
 	"codex":                "Codex",
 	"gemini":               "Gemini",
+	"gemini-cli":           "Gemini CLI",
 	"gemini-interactions":  "Gemini Interactions",
+	"vertex":               "Vertex AI",
+	"aistudio":             "AI Studio",
+	"xai":                  "xAI",
+	"qwen":                 "Qwen",
+	"kimi":                 "Kimi",
+	"kimi-ai":              "Kimi AI",
+	"kimi.ai":              "Kimi AI",
+	"iflow":                "iFlow",
+	"copilot":              "GitHub Copilot",
+	"devin":                "Devin",
+	"meta":                 "Meta",
 	"claude":               "Claude",
 	"openai":               "OpenAI",
 	"openai-compatibility": "OpenAI Compatible",
@@ -50,12 +63,16 @@ func directory(host hostCalls) ([]byte, error) {
 	}
 	entries := make([]credential, 0, len(list.Files))
 	for _, f := range list.Files {
-		if f.Disabled || f.ID == "" {
+		if f.Disabled || strings.EqualFold(strings.TrimSpace(f.Status), "disabled") || f.ID == "" {
 			continue
+		}
+		provider := strings.ToLower(strings.TrimSpace(f.Provider))
+		if strings.HasPrefix(provider, "openai-compatible-") {
+			provider = "openai-compatibility"
 		}
 		item := credential{
 			Code:     authKey(f.ID).code(),
-			Provider: providerNames[strings.ToLower(strings.TrimSpace(f.Provider))],
+			Provider: providerNames[provider],
 		}
 		// The sibling "account" field can contain a raw API key.
 		switch f.AccountType {

@@ -4,7 +4,7 @@
 
 **A global and per-account concurrency limiter with a FIFO request queue for CLIProxyAPI (CPA).** A Codex WebSocket turn occupies a slot while it runs. Idle sockets consume no slots. HTTP, SSE and WebSocket requests share the same pool. The bilingual dashboard works inside CPA Manager Plus (CPAMP).
 
-**Compatibility** · CPA Queue v0.3.1 was tested with CLIProxyAPI **8.1.37**. Use a build with native plugin ABI v2 support.
+**Compatibility** · CPA Queue v0.3.2 was tested with CLIProxyAPI **8.1.37**. Use a build with native plugin ABI v2 support.
 
 ![CPA Queue dashboard with simulated activity, request wait times and concurrency history](docs/dashboard-en.png)
 
@@ -25,7 +25,7 @@ Open **Queue settings** and set the global limit to `20` and the per-account lim
 | A is the only credential eligible for the model | At most 10 run. B receives none. |
 | CPA retries on B after an upstream error | The plugin releases A and checks B, using any remaining wait time if B is full. |
 
-CPA controls eligibility, priorities, weights, session affinity and failure recovery. For new or replacement Codex bindings, the plugin can suggest a free candidate when the preferred one is full. Ties among available peers stay with CPA. The plugin checks the actual credential again before each attempt. Without affinity or a usable session ID, or with many sessions bound to one account, some capacity can remain unused.
+CPA controls eligibility, priorities, weights, session affinity and failure recovery. For new or replacement Codex bindings, CPA keeps its native weighting while every top-priority candidate has capacity. When one fills up, the plugin suggests the least loaded credential in the highest priority group with available slots. The plugin checks the actual credential again before each attempt. Without affinity or a usable session ID, or with many sessions bound to one account, some capacity can remain unused.
 
 The oldest eligible waiter goes first. Both limits share one queue and one wait budget. A full queue or timeout returns 429 and a WebSocket may close. With per-account limiting enabled, missing request or credential information also causes a rejection, counted separately.
 
@@ -90,7 +90,7 @@ Open **并发队列 · Queue** in the CPAMP sidebar or plugin manager.
 - A same-origin full CPAMP host with the plugin request bridge can reuse your manager login until sign-out. Stock CPAMP 1.14.14 needs the [optional host adapter](integrations/cpamp-v1/README.md) for this. Installing the plugin alone leaves the host panel untouched.
 - Without the bridge, enter the **CPAMP admin key** in full manager mode. For standalone CPA, use HTTPS to open `/v0/resource/plugins/cpa-queue/dashboard` and enter the CPA management key. Protect management access with HTTPS and appropriate network controls.
 
-- The account list and request tables show recognized providers, for example `Codex · studio@example.com` and `Gemini · API Key · 123456789abc`. The list includes unused enabled credentials and shows running, waiting and peak counts. Credentials without an email use a 12-character ID. Duplicate emails get an ID suffix.
+- The account list and request tables show recognized providers, for example `Codex · studio@example.com` and `Gemini · API Key · 123456789abc`. Named OpenAI-compatible providers share the display name `OpenAI Compatible`. The list includes unused enabled credentials and shows running, waiting and peak counts. Credentials without an email use a 12-character ID. Duplicate emails get an ID suffix.
 - **Mask emails** hides addresses in both views while keeping the provider and credential type labels visible. **Show emails** restores addresses. The current tab remembers the toggle.
 - The dashboard refreshes every two seconds while visible. Pause updates at any time. Inspect five-second peaks over the last 5, 15 or 30 minutes.
 - View running and queued requests, including model, elapsed time and time left to wait. Select a caller to edit its label. IDs abbreviate CPA's opaque caller scope. Keep secrets out of labels. Plugin labels are independent of CPAMP usage aliases.
@@ -101,7 +101,7 @@ Open **并发队列 · Queue** in the CPAMP sidebar or plugin manager.
 
 ## Compatibility and support
 
-Runtime tests covered Linux amd64 and macOS arm64. Local upstreams exercised two-credential admission, sticky WebSocket reconnects, mixed HTTP/WS traffic, timeouts and live configuration. The optional CPAMP 1.14.14 host adapter was tested in Chrome. The other four packages are cross-builds. The plugin requires no additional server, database or Redis. CPA can continue accepting traffic after a plugin load or callback failure. Check registration and verify limits with a local test upstream after upgrades. Clients may retry 429 responses or reconnect their WebSockets.
+Runtime tests covered Linux amd64 and macOS arm64. Local upstreams exercised two- and three-credential admission, sticky WebSocket reconnects, mixed HTTP/WS traffic, timeouts and live configuration. The optional CPAMP 1.14.14 host adapter was tested in Chrome. The other four packages are cross-builds. The plugin requires no additional server, database or Redis. CPA can continue accepting traffic after a plugin load or callback failure. Check registration and verify limits with a local test upstream after upgrades. Clients may retry 429 responses or reconnect their WebSockets.
 
 Stars, [issues](https://github.com/liao-hao/cpa-queue/issues) and pull requests are welcome. Remove credentials and real prompt content from reports.
 

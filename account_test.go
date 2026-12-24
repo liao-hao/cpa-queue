@@ -175,7 +175,49 @@ func TestNativeRoutingAndBurst(t *testing.T) {
 	}
 }
 
-func TestAdvisorDoesNotForceIneligibleOrTiedAccounts(t *testing.T) {
+func TestAdvisorAvoidsFullTierAndRespectsNativeWeights(t *testing.T) {
+	for _, priorities := range [][3]int{{9, 5, 5}, {9, 9, 9}} {
+		t.Run(fmt.Sprint(priorities), func(t *testing.T) {
+			g := withAccountLimit(t, 8, 2, 2, time.Second)
+			candidates := []pluginapi.SchedulerAuthCandidate{
+				{Provider: "codex", ID: "D", Priority: 1},
+				{Provider: "codex", ID: "B", Priority: priorities[1]},
+				{Provider: "codex", ID: "A", Priority: priorities[0]},
+				{Provider: "codex", ID: "C", Priority: priorities[2]},
+			}
+			if !g.admit("a1", "m", "", authKey("A")) || !g.acquire("a2", "m", "") {
+				t.Fatal("setup")
+			}
+			if g.advise(candidates).Handled {
+				t.Fatal("a non-full top tier must retain native weighting")
+			}
+			if !trySelected(g, "a2", "A") || !g.admit("b", "m", "", authKey("B")) {
+				t.Fatal("setup")
+			}
+			// A is full, B has one request and C is idle. Delay all
+			// after-auth callbacks to exercise speculative binding hints.
+			picks := make(map[string]int)
+			for i := 0; i < 4; i++ {
+				if !g.acquire(fmt.Sprint(i), "m", "") {
+					t.Fatal("global admission")
+				}
+				got := g.advise(candidates)
+				if !got.Handled || (i == 0 && got.AuthID != "C") || (i == 3 && got.AuthID != "D") {
+					t.Fatalf("choice %d: %+v", i, got)
+				}
+				picks[got.AuthID]++
+			}
+			if picks["B"] != 1 || picks["C"] != 2 || picks["D"] != 1 {
+				t.Fatalf("wrong distribution: %v", picks)
+			}
+			if !g.acquire("last", "m", "") || g.advise(candidates[1:]).Handled {
+				t.Fatal("all candidates full: leave selection to CPA and enforce the queue")
+			}
+		})
+	}
+}
+
+func TestAdvisorDoesNotForceIneligibleAccounts(t *testing.T) {
 	g := withAccountLimit(t, 5, 1, 1, 0)
 	candidates := twoCandidates()
 	if !g.admit("one", "m", "", authKey("A")) || !g.acquire("two", "m", "") {
@@ -188,9 +230,6 @@ func TestAdvisorDoesNotForceIneligibleOrTiedAccounts(t *testing.T) {
 	other[1].Provider = "other"
 	if g.advise(other).Handled {
 		t.Fatal("mixed providers")
-	}
-	if g.advise(append(candidates, pluginapi.SchedulerAuthCandidate{Provider: "codex", Priority: 5, ID: "C"})).Handled {
-		t.Fatal("should preserve weighted tie")
 	}
 	if got := g.advise(candidates); !got.Handled || got.AuthID != "B" {
 		t.Fatal("no available secondary")

@@ -149,12 +149,11 @@ func (g *gate) advise(candidates []pluginapi.SchedulerAuthCandidate) pluginapi.S
 		loads[h.key]++
 	}
 
-	// Leave the choice to CPA when multiple candidates in the best free
-	// tier are tied. The advisor receives priorities but no weights.
+	// CPA's fallback sees the original top tier, including locally full
+	// credentials. Preserve its weights only while that tier has no full peer.
 	top := candidates[0].Priority
-	var best *pluginapi.SchedulerAuthCandidate
-	var chosen accountID
-	freeAtBest := 0
+	var choices []int
+	bestPriority, bestLoad, freeAtBest := 0, cap, 0
 	topFull := false
 	for i := range candidates {
 		c := &candidates[i]
@@ -166,21 +165,33 @@ func (g *gate) advise(candidates []pluginapi.SchedulerAuthCandidate) pluginapi.S
 			topFull = false
 		}
 		a := authKey(c.ID)
-		if g.counts[a]+loads[a] >= cap {
+		load := g.counts[a] + loads[a]
+		if load >= cap {
 			if c.Priority == top {
 				topFull = true
 			}
 			continue
 		}
-		if best == nil || c.Priority > best.Priority {
-			best, chosen, freeAtBest = c, a, 1
-		} else if c.Priority == best.Priority {
-			freeAtBest++
+		if freeAtBest == 0 || c.Priority > bestPriority {
+			bestPriority, bestLoad, freeAtBest = c.Priority, cap, 0
+		}
+		if c.Priority != bestPriority {
+			continue
+		}
+		freeAtBest++
+		if load < bestLoad {
+			bestLoad, choices = load, choices[:0]
+		}
+		if load == bestLoad {
+			choices = append(choices, i)
 		}
 	}
-	if best == nil || freeAtBest != 1 {
+	if freeAtBest == 0 || (!topFull && freeAtBest > 1) {
 		return pass
 	}
+	// Rotate equal loads using the admission sequence, without extra state.
+	best := &candidates[choices[g.sequence%uint64(len(choices))]]
+	chosen := authKey(best.ID)
 	// Bound speculative state by the number of unassigned requests. Never
 	// keep a hint after the final request has completed.
 	g.hints = append(g.hints, bindingHint{chosen, now.Add(15 * time.Second)})
