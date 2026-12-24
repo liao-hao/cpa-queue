@@ -339,6 +339,16 @@ async def run(base, stack, extra=None, *, priorities=(9,)):
                 return message.get("status", message.get("status_code", 500))
 
     async with c.get(url + PAGE) as r:
+        if r.status == 404:
+            # A healthy CPA listener can hide a failed native plugin probe.
+            # Report only the loader diagnostic, never the full service log.
+            for line in (base / "service.log").read_text(errors="replace").splitlines():
+                if "pluginhost: failed to load plugin cpa-queue " in line:
+                    _, marker, reason = line.partition("preflight probe failed")
+                    raise RuntimeError(
+                        "CPA could not load cpa-queue"
+                        + (f": {marker}{reason}" if marker else "")
+                    )
         assert r.status == 200 and "CPA Queue" in await r.text(), (
             "dashboard",
             r.status,

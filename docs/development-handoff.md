@@ -4,6 +4,8 @@
 
 [GitHub Actions](../.github/workflows/ci.yml) 在普通推送和 PR 上跑 Go、浏览器及 Linux amd64 集成测试。手动运行或推送 `release/` 下的分支可演练六个平台，不会发布。各平台用真实 CPA 进程加载动态库，日志中的峰值来自本地模拟上游。只有推送与 `main.go` 版本相符的 `vX.Y.Z` 标签并通过全部检查，才会创建正式 Release。升级宿主或 Windows 编译器时同步更新[下载校验值](../scripts/ci_host.py)和工作流中的发布说明。
 
+**Intel Mac 发版阻塞**　[首次六平台演练](https://github.com/liao-hao/cpa-queue/actions/runs/51608958964) 中，Linux 和 Windows 两种架构及 macOS arm64 通过，macOS amd64 的面板返回 404。用 Rosetta 运行 CPA 8.1.37 和与 v0.3.2 发布包一致的 Intel 动态库时，CPA 日志显示加载预检失败。根因待查。保留该平台的必过检查，失败时跳过打包和发布。
+
 ## 从哪里入手
 
 | 要改什么 | 入口 | 先检查什么 |

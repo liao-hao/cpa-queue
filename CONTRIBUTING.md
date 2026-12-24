@@ -30,7 +30,9 @@ Use `gofmt` for Go. Keep the UI self-contained, use the authenticated management
 
 [Test and release](.github/workflows/ci.yml) runs the race tests, vet, browser tests and a Linux amd64 CPA integration test on branch pushes and pull requests. The browser suite tests the dashboard with a simulated CPAMP bridge. Keep running the separate adapter tests for host changes.
 
-For a release rehearsal, use **Actions → Test and release → Run workflow** or push a branch under `release/`. Both paths run the integration test on Linux, macOS and Windows for amd64 and arm64, then package the same six libraries. Download the `release` artifact within seven days. Neither path publishes a release.
+For a release rehearsal, use **Actions → Test and release → Run workflow** or push a branch under `release/`. Both paths run the integration test on Linux, macOS and Windows for amd64 and arm64, then package the same six libraries. After a successful rehearsal, download the `release` artifact within seven days. Neither path publishes a release.
+
+The [first rehearsal](https://github.com/liao-hao/cpa-queue/actions/runs/51608958964) exposed an Intel Mac load failure with CPA 8.1.37. Keep that test required. A failed target blocks both packaging and publication.
 
 Only pushing a `v*` tag matching the version in `main.go` can publish. The workflow repeats the full rehearsal and creates a new release with six ZIPs and `checksums.txt`. Only the publishing job has write access. It uses the built-in GitHub token and does not check out or run project code.
 
