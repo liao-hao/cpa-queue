@@ -2,6 +2,7 @@
 
 import asyncio
 import base64
+import hashlib
 import json
 import os
 import random
@@ -15,6 +16,8 @@ WEB = ROOT / "web"
 DASHBOARD = "/v0/resource/plugins/cpa-queue/dashboard"
 PAGE = "https://queue.example.invalid" + DASHBOARD
 STATUS = "/v0/management/cpa-queue/status"
+KEYS = "/v0/management/api-keys"
+ALIASES = "/v0/management/api-key-aliases"
 DIRECTORY = "/v0/management/cpa-queue/accounts"
 MAIL = {
     "accounts": [
@@ -99,7 +102,7 @@ def snapshot():
     )
     recent[6].update(waitMs=0, outcome="full")
     return {
-        "version": "0.3.3",
+        "version": "0.3.4",
         "now": now,
         "timezone": "Asia/Shanghai",
         "limit": 10,
@@ -196,6 +199,17 @@ async def linked_dashboard(browser, html):
     await watch_storage(page, errors)
     token = secrets.token_hex(16)
     stats = snapshot()
+    keys = ["sk-ab" + secrets.token_hex(10) + "8f2a", secrets.token_hex(18), "tiny"]
+    aliases = [
+        {"apiKeyHash": hashlib.sha256(value.encode()).hexdigest(), "alias": label}
+        for value, label in zip(keys, ["Studio", "Automatic", "tiny"])
+    ]
+    for idx, value in enumerate(keys):
+        caller = hashlib.sha256(b"cli-proxy-api:caller-scope:v1\0" + value.encode())
+        stats["active"][idx].update(caller=caller.hexdigest()[:12], label="")
+    stats["active"][1]["label"] = "Manual"
+    stats["active"][3]["label"] = ""
+
     config = {
         "max_concurrency": 10,
         "max_account_concurrency": 6,
@@ -220,7 +234,12 @@ async def linked_dashboard(browser, html):
                 json={"service": "cpa-manager-plus" if plus else "cpa"}
             )
         path = next(
-            (p for p in (STATUS, CONFIG, DIRECTORY) if req.url == origin + p), None
+            (
+                p
+                for p in (STATUS, CONFIG, DIRECTORY, KEYS, ALIASES)
+                if req.url == origin + p
+            ),
+            None,
         )
         if not path:
             if "authorization" in req.headers:
@@ -231,6 +250,11 @@ async def linked_dashboard(browser, html):
             return await route.fulfill(status=401)
         if failure and path == failure[0]:
             return await route.fulfill(status=failure[1])
+        if path in (KEYS, ALIASES):
+            assert req.method == "GET" and (plus or path != ALIASES)
+            return await route.fulfill(
+                json={"api-keys": keys} if path == KEYS else {"items": aliases}
+            )
         if req.method == "PATCH":
             assert path == CONFIG
             writes.append(list(req.post_data_json))
@@ -300,7 +324,47 @@ async def linked_dashboard(browser, html):
     assert not await frame.locator("#signin").is_visible()
     assert await frame.locator("#signout").is_visible()
     await frame.locator("#maskEmail").wait_for()
+    first = frame.locator("#items .caller").first
+    await first.filter(has_text="Studio").wait_for()
     assert requests[:3] == [CONFIG, STATUS, DIRECTORY]
+    assert requests.count(KEYS) == requests.count(ALIASES) == 1
+    assert (await frame.locator("#items .caller").all_text_contents())[:4] == [
+        "Studio",
+        "Manual",
+        "••••",
+        stats["active"][3]["caller"],
+    ]
+    await first.click()
+    await frame.locator("#save:enabled").wait_for()
+    assert (
+        await frame.locator("#aliasRows input").first.get_attribute("placeholder")
+        == "Studio"
+    )
+    assert await frame.locator("#aliasRows span").first.inner_text() == "sk-ab••••8f2a"
+    markup = await frame.locator("body").inner_html()
+    assert not any(k in markup for k in keys)
+    # Check keys anywhere in a label, including keys added after the page loaded.
+    keys.append(secrets.token_hex(12))
+    for unsafe in (
+        keys[1],
+        "组" + keys[1] + "测试",
+        "A" + keys[-1] + "B",
+        "管理" + token,
+        "x" * 49,
+    ):
+        await frame.locator("#aliasRows input").first.fill(unsafe)
+        await frame.locator("#save").click()
+        await frame.locator("#formError").wait_for()
+        assert not writes
+    failure = (KEYS, 403)
+    await frame.locator("#aliasRows input").first.fill("Example")
+    await frame.locator("#save").click()
+    await frame.locator("#formError").filter(has_text="Nothing was saved").wait_for()
+    assert not writes
+    failure = None
+    await frame.locator("#aliasRows button").first.click()
+    assert not await frame.locator("#aliasRows input").first.input_value()
+    await frame.locator("#discard").click()
     assert "studio@example.com" in await frame.locator("#accountRows").inner_text()
     await frame.locator("#maskEmail").click()
     assert "studio@example.com" not in await frame.locator("main").inner_html()
@@ -309,6 +373,15 @@ async def linked_dashboard(browser, html):
     await frame.locator("#save").click()
     await frame.locator("#editor").wait_for(state="hidden")
     assert "max_account_concurrency" in writes[0]
+    assert "caller_aliases" not in writes[0]
+    failure = (ALIASES, 404)
+    await open_queue("cpamp")
+    await first.filter(has_text="sk-ab••••8f2a").wait_for()
+    failure = (KEYS, 403)
+    await open_queue("cpamp")
+    await first.filter(has_text=stats["active"][0]["caller"]).wait_for()
+    await frame.locator("#maskEmail").wait_for()
+    failure = None
     await open_queue("cpamp", apiBase=origin, sessionPanelBase=origin)
     await frame.locator("#dashboard").wait_for()
     assert "8 per account" in await frame.locator("#accountPolicy").inner_text()
@@ -413,7 +486,8 @@ async def linked_dashboard(browser, html):
         assert await page.evaluate(
             "localStorage.getItem('cli-proxy-auth') === window.saved"
         )
-        assert requests[:2] == [STATUS, DIRECTORY]
+        await first.filter(has_text="sk-ab••••8f2a").wait_for()
+        assert requests[:3] == [STATUS, DIRECTORY, KEYS] and ALIASES not in requests
         assert await frame.locator("#signout").is_visible()
     await frame.locator("#signout").click()
     assert await page.evaluate(
@@ -425,7 +499,7 @@ async def linked_dashboard(browser, html):
     )
     await locked()
     assert await frame.locator("body").evaluate("() => window.authReads") == 1
-    assert requests == [STATUS, DIRECTORY]
+    assert requests == [STATUS, DIRECTORY, KEYS]
     assert await page.evaluate("localStorage.length === 1 && !sessionStorage.length")
 
     for fields in [
@@ -460,7 +534,8 @@ async def linked_dashboard(browser, html):
         "() => dispatchEvent(new PageTransitionEvent('pageshow', {persisted:true}))"
     )
     await frame.locator("#maskEmail").wait_for()
-    assert requests == [STATUS, STATUS, DIRECTORY]
+    await first.filter(has_text="sk-ab••••8f2a").wait_for()
+    assert requests == [STATUS, STATUS, DIRECTORY, KEYS]
     assert not errors, errors
     await ctx.close()
     print(
@@ -473,7 +548,10 @@ async def test():
     html = (
         (WEB / "index.html")
         .read_text()
-        .replace("/*QUEUE_JS*/", (WEB / "app.js").read_text())
+        .replace(
+            "/*QUEUE_JS*/",
+            (WEB / "sha256.js").read_text() + "\n" + (WEB / "app.js").read_text(),
+        )
         .replace("/*QUEUE_CSS*/", (WEB / "style.css").read_text())
     )
     state = snapshot()
@@ -495,9 +573,11 @@ async def test():
             )
         if req.url.endswith("/health"):
             return await route.fulfill(json={"service": "cpa-manager-plus"})
-        if req.url.endswith((STATUS, CONFIG, DIRECTORY)):
+        if req.url.endswith((STATUS, CONFIG, DIRECTORY, KEYS, ALIASES)):
             if req.headers.get("authorization") != "Bearer " + token:
                 return await route.fulfill(status=401)
+            if req.url.endswith((KEYS, ALIASES)):
+                return await route.fulfill(json={"api-keys": [], "items": []})
             if req.url.endswith(DIRECTORY):
                 directories.append(1)
                 return await route.fulfill(json=MAIL)
@@ -605,6 +685,14 @@ async def test():
         ]
         assert config["max_account_concurrency"] == 7
         assert "account_aliases" not in config and "@example." not in str(config)
+        await page.click("#settings")
+        await page.locator("#save:enabled").wait_for()
+        await page.click("#aliases summary")
+        assert await label.input_value() == "task-123456"
+        await page.locator("#aliasRows button").first.click()
+        await page.click("#save")
+        await page.locator("#editor").wait_for(state="hidden")
+        assert config["caller_aliases"] is None
         await page.click("#maskEmail")
         assert await page.locator("#maskEmail").inner_text() == "取消脱敏"
         for section in ("queue", "active", "recent"):

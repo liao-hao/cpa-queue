@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	version       = "0.3.3"
+	version       = "0.3.4"
 	repository    = "https://github.com/liao-hao/cpa-queue"
 	resourcePath  = "/v0/resource/plugins/cpa-queue/dashboard"
 	statusPath    = "/v0/management/cpa-queue/status"
@@ -32,8 +32,13 @@ var page []byte
 //go:embed web/style.css
 var css []byte
 
+//go:embed web/sha256.js
+var callerHashJS []byte
+
 //go:embed web/app.js
-var js []byte
+var appJS []byte
+
+var js = bytes.Join([][]byte{callerHashJS, appJS}, []byte("\n"))
 
 var dashboard = bytes.Replace(bytes.Replace(page, []byte("/*QUEUE_CSS*/"), css, 1), []byte("/*QUEUE_JS*/"), js, 1)
 var scriptHash = sha256.Sum256(js)

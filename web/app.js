@@ -101,11 +101,11 @@
     limitsHint:
       "排队上限或等待时间设为 0 时，超额请求立即返回 429。修改时区会重置今日统计。",
     aliases: "调用方备注",
-    aliasHint: "使用列表中的 12 位调用方编号。请勿填写任何密钥。",
-    addAlias: "+ 添加备注",
-    code: "调用方编号",
-    label: "备注",
-    remove: "移除",
+    aliasHint:
+      "留空时使用 CPAMP 备注或脱敏密钥。这里的备注只对队列生效，请勿填写密钥。",
+    noCallers: "暂无可识别的调用方",
+    label: "自定义备注",
+    remove: "清除自定义备注",
     close: "关闭",
     save: "保存设置",
     discard: "取消",
@@ -121,12 +121,12 @@
     pending: "配置已提交，暂未确认生效。请重新打开设置核对。",
     conflict: "其他地方已修改配置，请关闭并重新打开设置。",
     warning: "配置无效，正在使用上次有效设置或默认值",
-    badAliases: "请检查重复编号、无效编号或空备注。",
+    badAliases: "备注限 48 个字符，不能包含密钥或控制字符，最多设置 4096 条。",
+    checkAliases: "无法读取调用方密钥列表，未保存备注。请稍后重试。",
     view: "近 {0} 分钟的并发峰值。用左右方向键查看数据。",
     peakHint: "执行峰值",
     queueHint: "排队峰值",
     useCode: "编辑调用方备注",
-    copied: "已复制编号",
     scopeShort: "单进程",
     timeZoneWarning: "时区无效",
   };
@@ -222,11 +222,10 @@
       "Set capacity or wait to zero to reject excess requests immediately with 429. Changing the time zone resets today’s counters.",
     aliases: "Caller labels",
     aliasHint:
-      "Use the 12-character caller IDs in the table. Never enter keys.",
-    addAlias: "+ Add label",
-    code: "Caller ID",
-    label: "Label",
-    remove: "Remove",
+      "Leave blank to use CPAMP labels or masked keys. Overrides apply only to this queue. Never enter keys.",
+    noCallers: "No callers available yet",
+    label: "Custom label",
+    remove: "Clear custom label",
     close: "Close",
     save: "Save changes",
     discard: "Cancel",
@@ -243,12 +242,14 @@
       "Saved, but the new settings are not confirmed. Reopen settings to verify.",
     conflict: "Settings changed elsewhere. Reopen to refresh.",
     warning: "Invalid configuration. Using the last valid settings or defaults",
-    badAliases: "Check for invalid or duplicate IDs and empty labels.",
+    badAliases:
+      "Use up to 4096 labels of at most 48 characters, without secrets or control characters.",
+    checkAliases:
+      "Could not check labels against client keys. Nothing was saved. Try again later.",
     view: "Peak concurrency for {0} minutes. Use arrow keys to inspect.",
     peakHint: "Running peak",
     queueHint: "Queue peak",
     useCode: "Edit caller label",
-    copied: "Caller ID copied",
     scopeShort: "Per process",
     timeZoneWarning: "Unknown time zone",
   };
@@ -276,6 +277,8 @@
   let fmt, fmtZone, requestedZone;
   const api = "/v0/management/cpa-queue/status",
     directoryPath = "/v0/management/cpa-queue/accounts",
+    keysPath = "/v0/management/api-keys",
+    aliasesPath = "/v0/management/api-key-aliases",
     configPath = "/v0/management/plugins/cpa-queue/config";
   const secure = location.protocol === "https:";
   const title = (el, label) => {
@@ -426,7 +429,10 @@
   }
   async function request(path, options = {}) {
     if (!key) throw new Error("badKey");
-    if (path !== api && path !== configPath && path !== directoryPath)
+    if (
+      ![api, configPath, directoryPath, keysPath].includes(path) &&
+      !(plus && path === aliasesPath)
+    )
       throw new Error("failure");
     const r = await fetch(path, {
       cache: "no-store",
@@ -466,6 +472,7 @@
       "limited",
       "invalid",
       "badAliases",
+      "checkAliases",
       "conflict",
       "pending",
       "timeZoneWarning",
@@ -485,6 +492,8 @@
     show("accountPanel", false);
     $("accountRows").replaceChildren();
     directory.clear();
+    callers.clear();
+    nextCallerRefresh = 0;
     duplicates.clear();
     nextDirectoryRefresh = 0;
     show("maskEmail", false);
@@ -560,6 +569,7 @@
         show(id, true);
       render();
       if (performance.now() >= nextDirectoryRefresh) refreshDirectory();
+      if (performance.now() >= nextCallerRefresh) refreshCallers();
     } catch (e) {
       if (controller !== ctrl) return;
       if (!state || e.message === "badKey") {
@@ -729,6 +739,88 @@
       nextDirectoryRefresh = performance.now() + 30000;
     }
   }
+  const callers = new Map();
+  let nextCallerRefresh = 0;
+  function maskedKey(value) {
+    const chars = Array.from(value);
+    if (chars.length < 8) return "••••";
+    const [start, end] = chars.length >= 16 ? [5, 4] : [1, 2];
+    return chars.slice(0, start).join("") + "••••" + chars.slice(-end).join("");
+  }
+  function unsafeLabel(label) {
+    return (
+      (key && label.includes(key)) ||
+      /(^|[^a-z0-9])sk-[a-z0-9_-]{6,}|bearer |^eyj|ghp_|github_pat_/i.test(
+        label,
+      ) ||
+      /[\x00-\x1F\x7F]/.test(label)
+    );
+  }
+  async function callerKeys() {
+    const data = await request(keysPath);
+    const keys = data?.["api-keys"];
+    if (
+      !Array.isArray(keys) ||
+      !keys.every((k) => typeof k === "string" && k.trim())
+    )
+      throw new Error("checkAliases");
+    return [...new Set(keys.map((k) => k.trim()))];
+  }
+  // CPAMP indexes trimmed keys directly. CPA namespaces the same key before
+  // hashing it. Keep only the short caller ID, safe label and masked hint.
+  function callerID(value) {
+    return sha256RawTextHex("cli-proxy-api:caller-scope:v1\0" + value).slice(
+      0,
+      12,
+    );
+  }
+  function callerDirectory(values, items) {
+    const names = new Map(),
+      result = new Map();
+    for (const item of items) {
+      const label = typeof item?.alias === "string" ? item.alias.trim() : "";
+      if (!label || unsafeLabel(label) || typeof item.apiKeyHash !== "string")
+        continue;
+      if (values.some((value) => label.includes(value))) continue;
+      names.set(item.apiKeyHash.toLowerCase(), label);
+    }
+    for (const value of values) {
+      const id = callerID(value);
+      result.set(
+        id,
+        result.has(id)
+          ? null
+          : {
+              mask: maskedKey(value),
+              name: names.size ? names.get(sha256RawTextHex(value)) : "",
+            },
+      );
+    }
+    return result;
+  }
+  async function refreshCallers() {
+    const current = session;
+    nextCallerRefresh = Infinity;
+    try {
+      const [values, aliases] = await Promise.all([
+        callerKeys(),
+        plus ? request(aliasesPath).catch(() => null) : null,
+      ]);
+      if (current !== session) return;
+      const items = Array.isArray(aliases?.items) ? aliases.items : [];
+      const fresh = callerDirectory(values, items);
+      callers.clear();
+      for (const [id, info] of fresh) if (info) callers.set(id, info);
+      nextCallerRefresh =
+        performance.now() + (plus && !aliases ? 30000 : 120000);
+    } catch {
+      if (current !== session) return;
+      callers.clear();
+      nextCallerRefresh = performance.now() + 30000;
+    }
+    if ($("editor").open && editing) populateCallers();
+    table();
+  }
   function accountName(code) {
     const item = directory.get(code);
     if (!item) return code;
@@ -844,14 +936,23 @@
             : "#" + (view === "queue" ? start + i + 1 : r.number),
         ),
       );
+      const info = callers.get(r.caller);
+      const name = r.label || info?.name;
       const caller = element(
         "td",
-        r.label || r.caller || t("unknown"),
-        r.label ? "" : "mono",
+        name ||
+          info?.mask ||
+          (r.caller &&
+          !callers.size &&
+          (!nextCallerRefresh || nextCallerRefresh === Infinity)
+            ? "…"
+            : r.caller) ||
+          t("unknown"),
+        name ? "" : "mono",
       );
       if (r.caller) {
         const btn = element("button", caller.textContent, "caller");
-        title(btn, t("useCode") + " · " + r.caller);
+        title(btn, t("useCode") + " · " + (info?.mask || r.caller));
         btn.onclick = () => {
           openSettings(r.caller);
         };
@@ -1127,25 +1228,45 @@
   new ResizeObserver(() => {
     if (state) chart();
   }).observe(box);
-  function aliasRow(id = "", name = "") {
-    const row = element("div", undefined, "alias-row"),
-      code = element("input"),
-      label = element("input"),
-      remove = element("button", "×");
-    code.placeholder = t("code");
-    label.placeholder = t("label");
-    code.maxLength = 12;
-    label.maxLength = 48;
-    code.value = id;
-    label.value = name;
-    title(code, t("code"));
-    title(label, t("label"));
-    title(remove, t("remove"));
-    remove.type = "button";
-    remove.onclick = () => row.remove();
-    row.append(code, label, remove);
-    $("aliasRows").append(row);
-    return row;
+  function populateCallers(focusCode = "") {
+    const ids = new Set([...Object.keys(editing.aliases), ...callers.keys()]);
+    for (const rows of [state.active, state.queue, state.recent]) {
+      for (const { caller } of rows) if (caller) ids.add(caller);
+    }
+    if (focusCode) ids.add(focusCode);
+    for (const id of ids) {
+      let row = editing.rows.get(id);
+      if (!row) {
+        row = element("div", undefined, "alias-row");
+        const label = element("input"),
+          remove = element("button", "×");
+        label.autocomplete = "off";
+        label.value = editing.aliases[id] || "";
+        title(remove, t("remove"));
+        remove.type = "button";
+        remove.disabled = !label.value;
+        label.oninput = () => (remove.disabled = !label.value);
+        remove.onclick = () => {
+          label.value = "";
+          remove.disabled = true;
+          label.focus();
+        };
+        row.append(element("span"), label, remove);
+        editing.rows.set(id, row);
+        $("aliasRows").append(row);
+      }
+      const info = callers.get(id);
+      const [hint, label] = row.children;
+      hint.textContent = info?.mask || id;
+      hint.title = id;
+      label.placeholder = info?.name || t("label");
+      title(label, t("label") + " · " + (info?.name || hint.textContent));
+    }
+    show("noCallers", !editing.rows.size);
+    return editing.rows.get(focusCode);
+  }
+  function aliasStamp(aliases) {
+    return JSON.stringify(Object.entries(aliases || {}).sort());
   }
   function configStamp(c) {
     return JSON.stringify([
@@ -1154,7 +1275,7 @@
       c.max_queue,
       c.wait_timeout,
       c.timezone,
-      Object.entries(c.caller_aliases || {}).sort(),
+      aliasStamp(c.caller_aliases),
     ]);
   }
   let editorSession = 0;
@@ -1191,16 +1312,10 @@
       editing = {
         stamp: configStamp(cfg),
         aliases: cfg.caller_aliases || {},
+        rows: new Map(),
       };
-      let focus;
-      for (const [k, v] of Object.entries(editing.aliases)) {
-        const row = aliasRow(k, v);
-        if (k === focusCode) focus = row;
-      }
-      if (focusCode) {
-        $("aliases").open = true;
-        focus ||= aliasRow(focusCode);
-      }
+      const focus = populateCallers(focusCode);
+      if (focus) $("aliases").open = true;
       $("config")
         .querySelectorAll("input")
         .forEach((n) => (n.disabled = false));
@@ -1214,7 +1329,6 @@
     }
   }
   $("settings").onclick = () => openSettings();
-  $("addAlias").onclick = () => aliasRow().firstElementChild.focus();
   $("discard").onclick = $("closeEditor").onclick = () => {
     if (!saving) $("editor").close();
   };
@@ -1244,18 +1358,13 @@
       }
       function readLabels() {
         const aliases = {};
-        for (const row of $("aliasRows").children) {
-          const id = row.children[0].value.trim(),
-            label = row.children[1].value.trim();
-          if (!id && !label) continue;
+        for (const [id, row] of editing.rows) {
+          const label = row.children[1].value.trim();
+          if (!label) continue;
           if (
             !/^[0-9a-f]{12}$/.test(id) ||
-            !label ||
-            id in aliases ||
-            /(^|[^a-z0-9])sk-[a-z0-9_-]{6,}|bearer |^eyj|ghp_|github_pat_/i.test(
-              label,
-            ) ||
-            /[\x00-\x1F\x7F]/.test(label)
+            Array.from(label).length > 48 ||
+            unsafeLabel(label)
           ) {
             $("aliases").open = true;
             throw new Error("badAliases");
@@ -1266,9 +1375,6 @@
         return aliases;
       }
       const aliases = readLabels();
-      const fresh = await request(configPath);
-      if (current !== session) return;
-      if (configStamp(fresh) !== editing.stamp) throw new Error("conflict");
       const patch = {
         max_concurrency: limit,
         max_account_concurrency: accountLimit,
@@ -1276,8 +1382,28 @@
         wait_timeout: wait + "ms",
         timezone,
       };
-      if (Object.keys(aliases).length || Object.keys(editing.aliases).length)
-        patch.caller_aliases = Object.keys(aliases).length ? aliases : null;
+      if (aliasStamp(aliases) !== aliasStamp(editing.aliases)) {
+        // Use current keys only for this check. The display cache holds masked
+        // hints and cannot detect a key embedded in a longer label.
+        const labels = Object.values(aliases);
+        if (labels.length) {
+          const values = await callerKeys().catch(() => null);
+          if (current !== session) return;
+          if (!values) throw new Error("checkAliases");
+          if (
+            labels.some((label) =>
+              values.some((value) => label.includes(value)),
+            )
+          ) {
+            $("aliases").open = true;
+            throw new Error("badAliases");
+          }
+        }
+        patch.caller_aliases = labels.length ? aliases : null;
+      }
+      const fresh = await request(configPath);
+      if (current !== session) return;
+      if (configStamp(fresh) !== editing.stamp) throw new Error("conflict");
       await request(configPath, {
         method: "PATCH",
         body: JSON.stringify(patch),
@@ -1297,7 +1423,7 @@
           if (current !== session) return;
           const confirmed = await request(configPath);
           if (current !== session) return;
-          if (configStamp(confirmed) !== configStamp(patch))
+          if (configStamp(confirmed) !== configStamp({ ...fresh, ...patch }))
             throw new Error("conflict");
           state = s;
           lastTime = performance.now();

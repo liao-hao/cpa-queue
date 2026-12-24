@@ -638,8 +638,11 @@ details p {
 .alias-row input {
   margin: 0;
 }
-.alias-row input:first-child {
-  width: 45%;
+.alias-row span {
+  flex: 0 0 40%;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-family: var(--num);
   font-size: 12px;
 }

@@ -4,7 +4,7 @@
 
 **A global and per-account concurrency limiter with a FIFO request queue for CLIProxyAPI (CPA).** A Codex WebSocket turn occupies a slot while it runs. Idle sockets consume no slots. HTTP, SSE and WebSocket requests share the same pool. The bilingual dashboard works inside CPA Manager Plus (CPAMP).
 
-**Compatibility** · CPA Queue v0.3.3 was tested with CLIProxyAPI **8.1.37**. Use a build with native plugin ABI v2 support.
+**Compatibility** · CPA Queue v0.3.4 was tested with CLIProxyAPI **8.1.37**. Use a build with native plugin ABI v2 support.
 
 On macOS, only Apple Silicon is supported because the Go `c-shared` plugin and the Go host both use the same fixed TLS slot (`%gs:0x30`) on `darwin/amd64`, causing a conflict at load time.
 
@@ -94,7 +94,9 @@ Open **并发队列 · Queue** in the CPAMP sidebar or plugin manager.
 - The account list and request tables show recognized providers, for example `Codex · studio@example.com` and `Gemini · API Key · 123456789abc`. Named OpenAI-compatible providers share the display name `OpenAI Compatible`. The list includes unused enabled credentials and shows running, waiting and peak counts. Credentials without an email use a 12-character ID. Duplicate emails get an ID suffix.
 - **Mask emails** hides addresses in both views while keeping the provider and credential type labels visible. **Show emails** restores addresses. The current tab remembers the toggle.
 - The dashboard refreshes every two seconds while visible. Pause updates at any time. Inspect five-second peaks over the last 5, 15 or 30 minutes.
-- View running and queued requests, including model, elapsed time and time left to wait. Select a caller to edit its label. IDs abbreviate CPA's opaque caller scope. Keep secrets out of labels. Plugin labels are independent of CPAMP usage aliases.
+- Running, queued and recent requests show the queue override, then the CPAMP alias, then a masked API key. Short keys reveal fewer characters. Unmatched callers retain the 12-character anonymous ID.
+- Select a caller or expand **Caller labels** in settings to enter an override. Clear it and save to restore automatic display. This leaves CPAMP aliases unchanged. Never enter keys in labels. When saving nonempty label changes, the dashboard fetches the current client key list again. It cancels the save if the list is unavailable or a label contains a full key.
+- After sign-in, the dashboard reads the full client API key list from the same-origin management API about every two minutes and matches callers in browser memory. Only full CPAMP mode requests aliases. Automatic names and keys stay out of plugin configuration and browser storage. Use HTTPS or restrict HTTP to CPAMP on a trusted private network.
 - The last 50 queue outcomes and immediate rejections stay in memory. Average wait covers admitted waiters only. Daily stats start at midnight or plugin startup, whichever came later. Restarting or replacing the library clears history.
 - The public page is a static UI. Authenticated `GET /v0/management/cpa-queue/status` returns counters and short IDs. A separate management route, `GET /v0/management/cpa-queue/accounts`, returns IDs, recognized providers, credential types and available emails. The visible dashboard refreshes this mapping approximately every two minutes while polling. Masking affects display only. Authorized administrators can still retrieve the email list. The plugin keeps addresses out of configuration, statistics and browser storage.
 - Settings use CPA’s built-in `PATCH /v0/management/plugins/cpa-queue/config`. The plugin opts out of request bodies and does not log prompts, raw keys or headers.
