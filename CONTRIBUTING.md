@@ -30,17 +30,17 @@ Use `gofmt` for Go. Keep the UI self-contained, use the authenticated management
 
 [Test and release](.github/workflows/ci.yml) runs the race tests, vet, browser tests and a Linux amd64 CPA integration test on branch pushes and pull requests. The browser suite tests the dashboard with a simulated CPAMP bridge. Keep running the separate adapter tests for host changes.
 
-For a release rehearsal, use **Actions → Test and release → Run workflow** or push a branch under `release/`. Both paths run the integration test on Linux, macOS and Windows for amd64 and arm64, then package the same six libraries. After a successful rehearsal, download the `release` artifact within seven days. Neither path publishes a release.
+For a release rehearsal, use **Actions → Test and release → Run workflow** or push a branch under `release/`. Both paths run the integration test on Linux and Windows (amd64 and arm64) and macOS (arm64), then package the five tested libraries. After a successful rehearsal, download the `release` artifact within seven days. Neither path publishes a release.
 
-The [first rehearsal](https://github.com/liao-hao/cpa-queue/actions/runs/51608958964) exposed an Intel Mac load failure with CPA 8.1.37. Keep that test required. A failed target blocks both packaging and publication.
+On macOS, only Apple Silicon is supported because the Go `c-shared` plugin and the Go host both use the same fixed TLS slot (`%gs:0x30`) on `darwin/amd64`, causing a conflict at load time. A failed target blocks both packaging and publication.
 
-Only pushing a `v*` tag matching the version in `main.go` can publish. The workflow repeats the full rehearsal and creates a new release with six ZIPs and `checksums.txt`. Only the publishing job has write access. It uses the built-in GitHub token and does not check out or run project code.
+Only pushing a `v*` tag matching the version in `main.go` can publish. The workflow repeats the full rehearsal and creates a new release with five ZIPs and `checksums.txt`. Only the publishing job has write access. It uses the built-in GitHub token and does not check out or run project code.
 
-When updating the test host or Windows compiler, update the asset names and SHA-256 values in [ci_host.py](scripts/ci_host.py) from the upstream releases, check the release note in the workflow and rehearse all six targets.
+When updating the test host or Windows compiler, update the asset names and SHA-256 values in [ci_host.py](scripts/ci_host.py) from the upstream releases, check the release note in the workflow and rehearse all five targets.
 
 ## Release checklist
 
 1. Update the version in `main.go`, documentation and UI fixtures. Review the rehearsal results, then push the matching `vX.Y.Z` tag. Check the published assets and generated notes. For a manual release without Actions, follow the remaining steps after running the tests locally.
-2. Run `scripts/build.sh` on each target or specify `GOOS`, `GOARCH` and an appropriate cross compiler in `CC`. Build both amd64 and arm64 for Linux, macOS and Windows. For Windows ARM64, use an ARM64-targeting C compiler such as llvm-mingw or a Zig wrapper targeting `aarch64-windows-gnu`. Keep each resulting library in `bin/<goos>_<goarch>/`.
-3. Run `python3 scripts/package.py`. Verify the six ZIPs and `dist/checksums.txt` against the [store requirements](https://github.com/router-for-me/CLIProxyAPI-Plugins-Store). Confirm the extracted artifacts load on the platforms being tested.
+2. Run `scripts/build.sh` on each target or specify `GOOS`, `GOARCH` and an appropriate cross compiler in `CC`. Build amd64 and arm64 for Linux and Windows, and arm64 for macOS. For Windows ARM64, use an ARM64-targeting C compiler such as llvm-mingw or a Zig wrapper targeting `aarch64-windows-gnu`. Keep each resulting library in `bin/<goos>_<goarch>/`.
+3. Run `python3 scripts/package.py`. Verify the five ZIPs and `dist/checksums.txt` against the [store requirements](https://github.com/router-for-me/CLIProxyAPI-Plugins-Store). Confirm the extracted artifacts load on the platforms being tested.
 4. Publish a dotted numeric tag starting with `v` and attach only the versioned ZIPs and checksum file. Keep the ID and repository in `registry.json` aligned with the public catalog and describe testing limits in the release notes.

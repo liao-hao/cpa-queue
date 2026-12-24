@@ -9,7 +9,6 @@ from pathlib import Path
 
 CPA = "8.1.37"
 HOST_SHA256 = {
-    "darwin_amd64": "559d9342e5b2956935b7c68ac6b5dab1a399d88b8356f58972a9779a301b3187",
     "darwin_arm64": "2b738c49af3e391e7bc6dd64148e03145fa080bd663bc97567dfc5b1aac34537",
     "linux_amd64": "e63e89304a3be3a43351acc6a204b6a84b54759ce220fae53e7e99fda5548044",
     "linux_arm64": "d565cb943f420bae23ed3bbc29f9842c93c8fc105b95d52578447209f855e837",

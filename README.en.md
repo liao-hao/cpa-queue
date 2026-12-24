@@ -6,6 +6,8 @@
 
 **Compatibility** · CPA Queue v0.3.2 was tested with CLIProxyAPI **8.1.37**. Use a build with native plugin ABI v2 support.
 
+On macOS, only Apple Silicon is supported because the Go `c-shared` plugin and the Go host both use the same fixed TLS slot (`%gs:0x30`) on `darwin/amd64`, causing a conflict at load time.
+
 ![CPA Queue dashboard with simulated activity, request wait times and concurrency history](docs/dashboard-en.png)
 
 [Settings](docs/settings.png) · [Dark mode and queue history](docs/history.png) · [Mobile view](docs/mobile.png). All screenshots use synthetic data.
@@ -50,7 +52,6 @@ plugins:
 |---|---|
 | Linux x86-64 | `plugins/linux/amd64/cpa-queue.so` |
 | Linux ARM64 | `plugins/linux/arm64/cpa-queue.so` |
-| macOS Intel | `plugins/darwin/amd64/cpa-queue.dylib` |
 | macOS Apple Silicon | `plugins/darwin/arm64/cpa-queue.dylib` |
 | Windows x86-64 | `plugins/windows/amd64/cpa-queue.dll` |
 | Windows ARM64 | `plugins/windows/arm64/cpa-queue.dll` |
@@ -101,7 +102,7 @@ Open **并发队列 · Queue** in the CPAMP sidebar or plugin manager.
 
 ## Compatibility and support
 
-Runtime tests covered Linux amd64 and macOS arm64. Local upstreams exercised two- and three-credential admission, sticky WebSocket reconnects, mixed HTTP/WS traffic, timeouts and live configuration. The optional CPAMP 1.14.14 host adapter was tested in Chrome. The other four packages are cross-builds. The plugin requires no additional server, database or Redis. CPA can continue accepting traffic after a plugin load or callback failure. Check registration and verify limits with a local test upstream after upgrades. Clients may retry 429 responses or reconnect their WebSockets.
+GitHub Actions ran CPA 8.1.37 with the plugin on all five platforms listed above. Local mock upstreams exercised two- and three-credential admission, sticky WebSocket reconnects, mixed HTTP/WS traffic, timeouts and live configuration. The optional CPAMP 1.14.14 host adapter was tested in Chrome. The plugin requires no additional server, database or Redis. CPA can continue accepting traffic after a plugin load or callback failure. Check registration and verify limits with a local test upstream after upgrades. Clients may retry 429 responses or reconnect their WebSockets.
 
 Stars, [issues](https://github.com/liao-hao/cpa-queue/issues) and pull requests are welcome. Remove credentials and real prompt content from reports.
 
