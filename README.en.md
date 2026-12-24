@@ -1,8 +1,10 @@
 # CPA Queue
 
-[简体中文](README.md) · [Download](https://github.com/liao-hao/cpa-queue/releases/latest) · [Issues](https://github.com/liao-hao/cpa-queue/issues) · [Contributing](CONTRIBUTING.md)
+[简体中文](README.md) · [Download](https://github.com/liao-hao/cpa-queue/releases/latest) · [Issues](https://github.com/liao-hao/cpa-queue/issues) · [Contributing](CONTRIBUTING.md) · [Maintainer notes (中文)](docs/development-handoff.md)
 
 **A global and per-account concurrency limiter with a FIFO request queue for CLIProxyAPI (CPA).** A Codex WebSocket turn occupies a slot while it runs. Idle sockets consume no slots. HTTP, SSE and WebSocket requests share the same pool. The bilingual dashboard works inside CPA Manager Plus (CPAMP).
+
+**Compatibility** · CPA Queue v0.3.1 was tested with CLIProxyAPI **8.1.37**. Use a build with native plugin ABI v2 support.
 
 ![CPA Queue dashboard with simulated activity, request wait times and concurrency history](docs/dashboard-en.png)
 
@@ -98,7 +100,7 @@ Open **并发队列 · Queue** in the CPAMP sidebar or plugin manager.
 
 ## Compatibility and support
 
-v0.3.1 was tested with CLIProxyAPI 8.1.37 on Linux amd64 and macOS arm64. Local upstreams exercised two-credential admission, sticky WebSocket reconnects, mixed HTTP/WS traffic, timeouts and live configuration. The optional CPAMP 1.14.14 host adapter was tested in Chrome. The other four packages are cross-builds. The plugin requires no additional server, database or Redis. CPA can continue accepting traffic after a plugin load or callback failure. Check registration and verify limits with a local test upstream after upgrades. Clients may retry 429 responses or reconnect their WebSockets.
+Runtime tests covered Linux amd64 and macOS arm64. Local upstreams exercised two-credential admission, sticky WebSocket reconnects, mixed HTTP/WS traffic, timeouts and live configuration. The optional CPAMP 1.14.14 host adapter was tested in Chrome. The other four packages are cross-builds. The plugin requires no additional server, database or Redis. CPA can continue accepting traffic after a plugin load or callback failure. Check registration and verify limits with a local test upstream after upgrades. Clients may retry 429 responses or reconnect their WebSockets.
 
 Stars, [issues](https://github.com/liao-hao/cpa-queue/issues) and pull requests are welcome. Remove credentials and real prompt content from reports.
 

@@ -1,5 +1,7 @@
 # Contributing to CPA Queue
 
+[Development handoff (中文)](docs/development-handoff.md) · [Codex instructions (中文)](AGENTS.md)
+
 Contributions to the admission logic, dashboard, translations and platform coverage are welcome. For a bug report, include the CPA and plugin versions, host OS and architecture, transport, limits, expected outcome and a minimal reproducer using synthetic traffic. Keep keys, private domains, caller labels and actual conversations out of reports.
 
 ## Build and test

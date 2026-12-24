@@ -1,0 +1,64 @@
+# CPA Queue 开发交接
+
+基线为 [v0.3.1](https://github.com/liao-hao/cpa-queue/releases/tag/v0.3.1)。[用户配置](../README.md) · [构建与发布](../CONTRIBUTING.md) · [开发约定](../AGENTS.md)
+
+## 从哪里入手
+
+| 要改什么 | 入口 | 先检查什么 |
+|---|---|---|
+| 宿主回调、配置字段、面板路由 | [main.go](../main.go)、[config.go](../config.go) | `handle`、`register`、`defaults` 和 `location` |
+| 排队、超时、取消、热更新 | [gate.go](../gate.go)、[gate_test.go](../gate_test.go) | `admit`、`enqueue`、`drain`、`complete` |
+| 单账号上限、切号、粘性 | [account.go](../account.go)、[account_test.go](../account_test.go) | `advise` 给建议，`selectAccount` 核验实际凭据 |
+| 监控、账号邮箱 | [history.go](../history.go)、[directory.go](../directory.go) | `snapshot` 用短编号标识上游账号，`directory` 单独读取邮箱 |
+| 面板、登录态 | [web/app.js](../web/app.js)、[CPAMP 适配器](../integrations/cpamp-v1/README.md) | `currentHost`、`request`、`lock`、`refreshDirectory` |
+
+修改排队或切号逻辑时，可先跑这组定向回归，再按构建指南跑完整测试。
+
+```sh
+go test -race -run 'Test(QueuedDoesNotBlockOtherCredential|FailoverNoDoubleHold|OneWaitBudgetAcrossBothLimits|NativeRoutingAndBurst)$' ./...
+```
+
+## 一轮请求怎样占用名额
+
+1. `RequestInterceptBefore` 按请求 ID 申请全局名额。已有 `pinned_auth_id` 时一并检查对应凭据。空闲 WebSocket 不占名额。
+2. CPA 为 Codex 新建或替换绑定时可调用 `SessionBindingAdvisor`。插件只在 CPA 给出的可用候选里建议分流。同一最佳可用优先级有多个候选时交回 CPA 处理权重。并发选号时的短期提示仅供估算，不能据此放行。
+3. `RequestInterceptAfter` 根据 `selected_auth_id` 在同一把锁下核验上限。重试换号时先释放旧名额。开启单账号限制时，无法确认请求或凭据会拒绝并计入 `unavailable`。
+4. 满额请求共用一个队列。等待凭据时让出全局名额，按到达顺序放行当前有资格执行的请求。多次等待累计消耗同一份预算。超时和队满返回 429，已开始生成的内容不受等待上限影响。
+5. `RequestComplete` 释放名额或取消等待并唤醒后续请求。重复回调不能重复扣减。降低上限保留已运行请求，已有等待者保留原截止时间。
+
+计数范围为单个 CPA 进程内的凭据 ID。同一邮箱导入两份凭据会分开计数。内部使用完整摘要，展示用 12 位编号。发行默认值是全局 10、单凭据 0（关闭）、队列 10、等待 5 秒、UTC。
+
+## 研究中最值得保留的结论
+
+在 CPA 8.1.37 上用两个模拟 Codex 凭据 A、B，优先级 9 和 5，开启会话亲和。以下实验使用全局 20、单凭据 10、队列 10、等待 15 秒。
+
+| 场景 | 预期与实测 |
+|---|---|
+| 20 个独立新会话 | 旧版只设全局 20 时曾全部选 A。新版连续 10 轮上游峰值均为 A 10、B 10 |
+| 20 个已绑定 A 的会话续聊 | A 分两批执行，B 不接管。此时能使用 B 的新会话仍可执行 |
+| 11 个已绑定 B 的会话用原会话 ID 重连 | 即使 A 空闲，B 仍运行 10 个、等待 1 个。新会话可选 A |
+| 只有 A 支持该模型 | 上游峰值 10。不能为凑满全局并发而绕过模型排除 |
+| A 在输出前返回真实格式的模拟 429 或 503 | CPA 可按策略改选 B。B 满载时仍需等名额 |
+| 带 `previous_response_id` 的续轮 | 等约 2.1 秒拿到原账号后继续。等满 15 秒返回 429，原连接可能关闭 |
+
+**保留 CPA 的绑定决策。** 早期完整调度器原型在满载时干扰了绑定查询，出现过续轮改投其他凭据或直接断开的情况。当前方案只在建立或更换绑定时提供建议。会话复用会刷新绑定有效期。排查时对照目标版本的 [绑定选择](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.37/sdk/cliproxy/auth/selector.go#L2828-L2910) 和 [WebSocket 重试](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.37/sdk/api/handlers/openai/openai_responses_websocket.go#L1358-L1395)。
+
+## 资源基线
+
+Linux amd64、CPA 8.1.37、Candy 0.4.10、开启请求日志，客户端与模拟上游均使用 WSS。新旧版共 45 轮、840 个合成请求，全部完成。下表选取每批 20 个执行、10 个等待的组合。每组重复三轮，RSS 为满载采样均值，峰值取最高 VmHWM，CPU 为每批消耗的平均处理器秒数。只统计 CPA 进程。
+
+| 插件 | 每份输入 | 平均 RSS | 峰值 | CPU 秒/批 |
+|---|---:|---:|---:|---:|
+| 0.2.0 | 256 KiB | 184.2 MiB | 201.7 MiB | 1.29 |
+| 0.3.1 | 256 KiB | 185.2 MiB | 199.8 MiB | 1.30 |
+| 0.3.1 | 1 MiB | 249.7 MiB | 291.2 MiB | 3.21 |
+
+排查内存先核对同时保留的请求数、输入大小和请求日志。延长等待会延长资源驻留。早期 5、15、30 秒对照中，固定等待人数和输入大小后，内存没有按等待时长成比例增加。以上数据不能用作生产内存上界。
+
+## 面板与升级排查
+
+- 静态页面可匿名加载。状态和邮箱分别由认证接口 `/v0/management/cpa-queue/status`、`/v0/management/cpa-queue/accounts` 提供。未登录应返回 401 或 403。前者约每 2 秒刷新，后者约每 2 分钟调用一次 `host.auth.list`。脱敏仅改变显示，标签页只保存开关。
+- CPAMP 通过同源宿主接口代发请求。反复要求密钥时先核对宿主是否支持 `__CPAMP_PLUGIN_HOST__`。原版 1.14.14 需单独部署匹配的适配页，插件 ZIP 不含宿主页面。不要从父页面存储复制密钥。配置保存使用 CPA 的 `PATCH /v0/management/plugins/cpa-queue/config`，写入前检查冲突，写入后核对生效值。
+- [集成测试](../tests/integration.py) 用较小的上限复现关键行为，包含真实 CPA 进程和模拟上游。[浏览器测试](../tests/browser.py) 使用合成数据。上面的完整规模压测与 OAuth 故障实验是历史专项验证，常规测试不会自动重跑全部场景。
+- SDK 依赖为 v8.1.33，v0.3.1 的实测宿主为 8.1.37。升级先确认原生插件 ABI v2 支持，再核对已注册、实际生效、版本和模拟上游峰值。仅检查进程存活可能漏掉注册失败。替换动态库会清空内存统计。
+- [官方商店](https://github.com/router-for-me/CLIProxyAPI-Plugins-Store/pull/502) 按 GitHub 最新正式 Release 解析版本。若已安装版本可见而商店版本为空，先查重复源。手动安装且同 ID 来自多个源时，[CPA 可能跳过版本检查](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.37/internal/api/handlers/management/plugin_store.go#L812-L826)。

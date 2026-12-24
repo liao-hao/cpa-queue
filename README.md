@@ -1,8 +1,10 @@
 # CPA Queue
 
-[English](README.en.md) · [下载插件](https://github.com/liao-hao/cpa-queue/releases/latest) · [报告问题](https://github.com/liao-hao/cpa-queue/issues) · [参与开发](CONTRIBUTING.md)
+[English](README.en.md) · [下载插件](https://github.com/liao-hao/cpa-queue/releases/latest) · [报告问题](https://github.com/liao-hao/cpa-queue/issues) · [参与开发](CONTRIBUTING.md) · [开发交接](docs/development-handoff.md)
 
 **CLIProxyAPI（CPA）并发限制与请求排队插件**。Codex WebSocket 长连接只在一轮生成期间占用名额，空闲连接不占用。HTTP、SSE 与 WebSocket 请求共享同一个进程级上限。可按上游账号单独限流，在 CPAMP（CPA Manager Plus）查看每个账号的执行数、排队数与峰值，在线调整设置。
+
+**兼容性**　CPA Queue v0.3.1 已在 CLIProxyAPI **8.1.37** 上验证，需使用支持原生插件 ABI v2 的版本。
 
 ![CPA Queue 并发管理面板，使用模拟数据展示运行数、等待时间和并发曲线](docs/dashboard.png)
 
@@ -102,7 +104,7 @@ plugins:
 
 ## 验证和支持
 
-v0.3.1 已在 CLIProxyAPI 8.1.37 的 Linux amd64 和 macOS arm64 构建上运行，另四个平台完成交叉编译和包检查。使用本机模拟上游验证了双账号并发上限、粘性会话重连、WebSocket 与 HTTP 混合流量、超时及设置热更新。CPAMP 1.14.14 的可选适配器经过浏览器验证。插件加载或回调异常时 CPA 仍可能继续接收请求。升级后应确认注册状态并在隔离环境复测。客户端可能自动重试 429，WebSocket 也可能在错误后重连。
+Linux amd64 和 macOS arm64 已实际运行，另四个平台完成交叉编译和包检查。使用本机模拟上游验证了双账号并发上限、粘性会话重连、WebSocket 与 HTTP 混合流量、超时及设置热更新。CPAMP 1.14.14 的可选适配器经过浏览器验证。插件加载或回调异常时 CPA 仍可能继续接收请求。升级后应确认注册状态并在隔离环境复测。客户端可能自动重试 429，WebSocket 也可能在错误后重连。
 
 欢迎在 GitHub 点 Star、[提交反馈](https://github.com/liao-hao/cpa-queue/issues) 或贡献测试和翻译。请先移除日志、截图中的凭据和真实请求内容。
 
