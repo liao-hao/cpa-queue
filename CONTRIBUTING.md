@@ -26,21 +26,30 @@ The integration test covers two different priorities, sticky WebSocket reconnect
 
 Use `gofmt` for Go. Keep the UI self-contained, use the authenticated management route for live data, and never expose secrets on public resources. Include tests for changes to queue lifetimes, admission, cancellation or settings.
 
+### Intel Mac
+
+Use `./scripts/build.sh` on Intel Macs. It targets macOS 15.0 by default to match CPA 8.1.37. A library built directly with `go build -buildmode=c-shared` shares [Go's fixed TLS slot](https://go.dev/src/cmd/link/internal/ld/sym.go#L103) with CPA and fails the load probe. The [Intel build helper](scripts/darwin_amd64.py) uses a temporary compiler, assembler and Go source overlay so the plugin can allocate its own pthread key. It leaves the installed Go toolchain and CPA unchanged.
+
+To test from an Apple Silicon Mac with Rosetta, use the **amd64** CPA binary. Set `GOARCH` for both commands so the test installs the library in the host's plugin directory.
+
+```sh
+QUEUE_LIB=$(GOARCH=amd64 CC=clang ./scripts/build.sh)
+GOARCH=amd64 CPA_BIN=/path/to/intel/cli-proxy-api QUEUE_LIB="$QUEUE_LIB" python3 tests/integration.py
+```
+
 ## GitHub Actions
 
 [Test and release](.github/workflows/ci.yml) runs the race tests, vet, browser tests and a Linux amd64 CPA integration test on branch pushes and pull requests.
 
-For a release rehearsal, use **Actions → Test and release → Run workflow** or push a branch under `release/`. Both paths run the integration test on Linux and Windows (amd64 and arm64) and macOS (arm64), then package the five tested libraries. After a successful rehearsal, download the `release` artifact within seven days. Neither path publishes a release.
+For a release rehearsal, use **Actions → Test and release → Run workflow** or push a branch under `release/`. Both paths run the integration test on Linux, macOS and Windows for amd64 and arm64, then package the six tested libraries. A failed target blocks packaging and publication. After a successful rehearsal, download the `release` artifact within seven days. Neither path publishes a release.
 
-On macOS, only Apple Silicon is supported because the Go `c-shared` plugin and the Go host both use the same fixed TLS slot (`%gs:0x30`) on `darwin/amd64`, causing a conflict at load time. A failed target blocks both packaging and publication.
+Only pushing a `v*` tag matching the version in `main.go` can publish. The workflow repeats the full rehearsal and creates a new release with six ZIPs and `checksums.txt`. Only the publishing job has write access. It uses the built-in GitHub token and does not check out or run project code.
 
-Only pushing a `v*` tag matching the version in `main.go` can publish. The workflow repeats the full rehearsal and creates a new release with five ZIPs and `checksums.txt`. Only the publishing job has write access. It uses the built-in GitHub token and does not check out or run project code.
-
-When updating the test host or Windows compiler, update the asset names and SHA-256 values in [ci_host.py](scripts/ci_host.py) from the upstream releases, check the release note in the workflow and rehearse all five targets.
+When updating the test host or Windows compiler, update the asset names and SHA-256 values in [ci_host.py](scripts/ci_host.py) from the upstream releases, check the release note in the workflow and rehearse all six targets.
 
 ## Release checklist
 
 1. Update the version in `main.go`, documentation and UI fixtures. Review the rehearsal results, then push the matching `vX.Y.Z` tag. Check the published assets and generated notes. For a manual release without Actions, follow the remaining steps after running the tests locally.
-2. Run `scripts/build.sh` on each target or specify `GOOS`, `GOARCH` and an appropriate cross compiler in `CC`. Build amd64 and arm64 for Linux and Windows, and arm64 for macOS. For Windows ARM64, use an ARM64-targeting C compiler such as llvm-mingw or a Zig wrapper targeting `aarch64-windows-gnu`. Keep each resulting library in `bin/<goos>_<goarch>/`.
-3. Run `python3 scripts/package.py`. Verify the five ZIPs and `dist/checksums.txt` against the [store requirements](https://github.com/router-for-me/CLIProxyAPI-Plugins-Store). Confirm the extracted artifacts load on the platforms being tested.
+2. Run `scripts/build.sh` on each target or specify `GOOS`, `GOARCH` and an appropriate cross compiler in `CC`. Build amd64 and arm64 for Linux, macOS and Windows. For Windows ARM64, use an ARM64-targeting C compiler such as llvm-mingw or a Zig wrapper targeting `aarch64-windows-gnu`. Keep each resulting library in `bin/<goos>_<goarch>/`.
+3. Run `python3 scripts/package.py`. Verify the six ZIPs and `dist/checksums.txt` against the [store requirements](https://github.com/router-for-me/CLIProxyAPI-Plugins-Store). Confirm the extracted artifacts load on the platforms being tested.
 4. Publish a dotted numeric tag starting with `v` and attach only the versioned ZIPs and checksum file. Keep the ID and repository in `registry.json` aligned with the public catalog and describe testing limits in the release notes.

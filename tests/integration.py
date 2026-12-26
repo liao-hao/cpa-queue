@@ -145,7 +145,7 @@ async def run(base, stack, extra=None, *, priorities=(9,)):
         "amd64": "amd64",
         "aarch64": "arm64",
         "arm64": "arm64",
-    }[platform.machine().lower()]
+    }[os.getenv("GOARCH", platform.machine()).lower()]
     directory = base / "plugins" / platform.system().lower() / machine
     directory.mkdir(parents=True)
     shutil.copyfile(plugin, directory / ("cpa-queue" + plugin.suffix))

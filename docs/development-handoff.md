@@ -2,9 +2,11 @@
 
 当前开发版本为 v0.3.4。[用户配置](../README.md) · [构建与发布](../CONTRIBUTING.md) · [开发约定](../AGENTS.md)
 
-[GitHub Actions](../.github/workflows/ci.yml) 在普通推送和 PR 上跑 Go、浏览器及 Linux amd64 集成测试。手动运行或推送 `release/` 下的分支可演练五个平台（Linux 和 Windows 的 amd64、arm64 以及 macOS arm64），不会发布。各平台用真实 CPA 进程加载动态库，日志中的峰值来自本地模拟上游。只有推送与 `main.go` 版本相符的 `vX.Y.Z` 标签并通过全部检查，才会创建正式 Release。升级宿主或 Windows 编译器时同步更新[下载校验值](../scripts/ci_host.py)和工作流中的发布说明。
+[GitHub Actions](../.github/workflows/ci.yml) 在普通推送和 PR 上跑 Go、浏览器及 Linux amd64 集成测试。手动运行或推送 `release/` 下的分支可演练六个平台（Linux、macOS 和 Windows 各含 amd64、arm64），不会发布。各平台用真实 CPA 进程加载动态库，日志中的峰值来自本地模拟上游。只有推送与 `main.go` 版本相符的 `vX.Y.Z` 标签并通过全部检查，才会创建正式 Release。升级宿主或 Windows 编译器时同步更新[下载校验值](../scripts/ci_host.py)和工作流中的发布说明。
 
-macOS 仅支持 Apple Silicon，因为在 `darwin/amd64` 上，Go `c-shared` 插件和 Go 宿主共用固定的 TLS 槽位 `%gs:0x30`，加载时会发生冲突。
+**Intel Mac**　直接编译的 Go `c-shared` 库与 CPA 共用 [`%gs:0x30`](https://go.dev/src/cmd/link/internal/ld/sym.go#L103)，导致 CPA 8.1.37 加载预检失败，面板返回 404。[构建脚本](../scripts/build.sh) 仅为 `darwin/amd64` 启用[临时 Go 源码覆盖](../scripts/darwin_amd64.py)，让插件在初始化时申请独立的 pthread 键，编译器和汇编器按该键读写当前 goroutine 指针。最低系统版本默认与宿主一致，为 macOS 15.0。
+
+本地已用 Go 1.26.10 和 1.27.5 构建，通过 Rosetta 运行 x86-64 版 CPA 和模拟上游。升级 Go 时核对覆盖点，重跑[集成测试](../CONTRIBUTING.md#intel-mac)。完整工作流使用 `macos-15-intel` 做原生验证。
 
 ## 从哪里入手
 

@@ -10,6 +10,7 @@ from pathlib import Path
 root = Path(__file__).resolve().parents[1]
 dest = root / "dist"
 targets = {
+    "darwin_amd64": "dylib",
     "darwin_arm64": "dylib",
     "linux_amd64": "so",
     "linux_arm64": "so",
@@ -43,7 +44,8 @@ for platform, ext in targets.items():
             data[:4] == b"\xcf\xfa\xed\xfe"
             and int.from_bytes(data[12:16], "little") == 6
         )
-        assert int.from_bytes(data[4:8], "little") == 0x0100000C  # CPU_TYPE_ARM64
+        expected = 0x0100000C if arm else 0x01000007
+        assert int.from_bytes(data[4:8], "little") == expected
     elif platform.startswith("windows_"):
         # Verify the PE machine field before packaging the DLL.
         pe = int.from_bytes(data[60:64], "little")

@@ -6,7 +6,7 @@
 
 **兼容性**　CPA Queue v0.3.4 已在 CLIProxyAPI **8.1.37** 上验证，需使用支持原生插件 ABI v2 的版本。
 
-macOS 仅支持 Apple Silicon，因为在 `darwin/amd64` 上，Go `c-shared` 插件和 Go 宿主共用固定的 TLS 槽位 `%gs:0x30`，加载时会发生冲突。
+macOS 请按 **CPA 进程架构** 选包。Intel 版 CPA（含 Rosetta）用 `darwin_amd64`，原生 Apple Silicon 版用 `darwin_arm64`。v0.3.4 正式发布包不含 Intel 版，可从当前源码[自行构建](CONTRIBUTING.md#intel-mac)。
 
 ![CPA Queue 并发管理面板，使用模拟数据展示运行数、等待时间和并发曲线](docs/dashboard.png)
 
@@ -57,6 +57,7 @@ plugins:
 |---|---|
 | Linux x86-64 | `plugins/linux/amd64/cpa-queue.so` |
 | Linux ARM64 | `plugins/linux/arm64/cpa-queue.so` |
+| macOS Intel | `plugins/darwin/amd64/cpa-queue.dylib` |
 | macOS Apple Silicon | `plugins/darwin/arm64/cpa-queue.dylib` |
 | Windows x86-64 | `plugins/windows/amd64/cpa-queue.dll` |
 | Windows ARM64 | `plugins/windows/arm64/cpa-queue.dll` |
@@ -109,7 +110,7 @@ plugins:
 
 ## 验证和支持
 
-GitHub Actions 在上述五个平台上分别运行 CPA 8.1.37 加载插件，使用本地模拟上游验证了双账号和三账号并发上限、粘性会话重连、WebSocket 与 HTTP 混合流量、超时及设置热更新。插件加载或回调异常时 CPA 仍可能继续接收请求。升级后应确认注册状态并在隔离环境复测。客户端可能自动重试 429，WebSocket 也可能在错误后重连。
+完整的 [GitHub Actions 演练](.github/workflows/ci.yml) 在上述六个平台分别运行原生版 CPA 8.1.37 加载插件。Intel 版也已在 Apple Silicon 上通过 Rosetta 验证。测试使用本地模拟上游，覆盖双账号和三账号并发上限、粘性会话重连、WebSocket 与 HTTP 混合流量、超时及设置热更新。插件加载或回调异常时 CPA 仍可能继续接收请求。升级后应确认注册状态并在隔离环境复测。客户端可能自动重试 429，WebSocket 也可能在错误后重连。
 
 欢迎在 GitHub 点 Star、[提交反馈](https://github.com/liao-hao/cpa-queue/issues) 或贡献测试和翻译。请先移除日志、截图中的凭据和真实请求内容。
 
