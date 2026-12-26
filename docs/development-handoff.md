@@ -1,12 +1,12 @@
 # CPA Queue 开发交接
 
-当前开发版本为 v0.3.4。[用户配置](../README.md) · [构建与发布](../CONTRIBUTING.md) · [开发约定](../AGENTS.md)
+当前开发版本为 v0.3.5。[用户配置](../README.md) · [构建与发布](../CONTRIBUTING.md) · [开发约定](../AGENTS.md)
 
 [GitHub Actions](../.github/workflows/ci.yml) 在普通推送和 PR 上跑 Go、浏览器及 Linux amd64 集成测试。手动运行或推送 `release/` 下的分支可演练六个平台（Linux、macOS 和 Windows 各含 amd64、arm64），不会发布。各平台用真实 CPA 进程加载动态库，日志中的峰值来自本地模拟上游。只有推送与 `main.go` 版本相符的 `vX.Y.Z` 标签并通过全部检查，才会创建正式 Release。升级宿主或 Windows 编译器时同步更新[下载校验值](../scripts/ci_host.py)和工作流中的发布说明。
 
 **Intel Mac**　直接编译的 Go `c-shared` 库与 CPA 共用 [`%gs:0x30`](https://go.dev/src/cmd/link/internal/ld/sym.go#L103)，导致 CPA 8.1.37 加载预检失败，面板返回 404。[构建脚本](../scripts/build.sh) 仅为 `darwin/amd64` 启用[临时 Go 源码覆盖](../scripts/darwin_amd64.py)，让插件在初始化时申请独立的 pthread 键，编译器和汇编器按该键读写当前 goroutine 指针。最低系统版本默认与宿主一致，为 macOS 15.0。
 
-本地已用 Go 1.26.10 和 1.27.5 构建，通过 Rosetta 运行 x86-64 版 CPA 和模拟上游。升级 Go 时核对覆盖点，重跑[集成测试](../CONTRIBUTING.md#intel-mac)。完整工作流使用 `macos-15-intel` 做原生验证。
+本地已用 Go 1.26.10 和 1.27.5 构建，通过 Rosetta 运行 x86-64 版 CPA 和模拟上游。修复后 [macos-15-intel 原生测试](https://github.com/liao-hao/cpa-queue/actions/runs/52013834569/job/160822501475) 也已通过，模拟上游实收双账号峰值为 2、2，三账号为 1、1、1。升级 Go 时核对覆盖点，重跑[集成测试](../CONTRIBUTING.md#intel-mac)。
 
 ## 从哪里入手
 
@@ -73,5 +73,5 @@ Linux amd64、CPA 8.1.37、Candy 0.4.10、开启请求日志，客户端与模�
 - 登录成功后，`refreshCallers` 从同源认证接口 `/v0/management/api-keys` 读取客户端密钥，仅 CPAMP 完整版同时读取 `/v0/management/api-key-aliases`。当前页每两分钟更新，失败时约 30 秒后重试。CPAMP 用去除首尾空白后的密钥摘要，CPA 用带命名空间的 [CallerScope](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.37/sdk/cliproxy/session/identity.go#L220-L228) 前 12 位。[sha256.js](../web/sha256.js) 来自 CPAMP 1.14.14，兼容私网 HTTP，与 app.js 一起嵌入并计算 CSP 摘要。
 - 面板只保留短编号、脱敏提示和可用备注，锁定时清空。显示顺序为插件备注、CPAMP 备注、脱敏密钥、短编号。设置按编号自动列出调用方，只有手填值进入 `caller_aliases`。测试需覆盖缺少管理权限、未安装 CPAMP、清空覆盖值和自动名称不回写。
 - [集成测试](../tests/integration.py) 用较小的上限复现关键行为，包含真实 CPA 进程和模拟上游。[浏览器测试](../tests/browser.py) 使用合成数据。上面的完整规模压测与 OAuth 故障实验是历史专项验证，常规测试不会自动重跑全部场景。
-- SDK 依赖为 v8.1.33，v0.3.4 的实测宿主为 8.1.37。升级先确认原生插件 ABI v2 支持，再核对已注册、实际生效、版本和模拟上游峰值。仅检查进程存活可能漏掉注册失败。替换动态库会清空内存统计。
+- SDK 依赖为 v8.1.33，v0.3.5 的实测宿主为 8.1.37。升级先确认原生插件 ABI v2 支持，再核对已注册、实际生效、版本和模拟上游峰值。仅检查进程存活可能漏掉注册失败。替换动态库会清空内存统计。
 - [官方商店](https://github.com/router-for-me/CLIProxyAPI-Plugins-Store/pull/502) 按 GitHub 最新正式 Release 解析版本。若已安装版本可见而商店版本为空，先查重复源。手动安装且同 ID 来自多个源时，[CPA 可能跳过版本检查](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.37/internal/api/handlers/management/plugin_store.go#L812-L826)。

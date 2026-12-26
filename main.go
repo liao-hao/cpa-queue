@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	version       = "0.3.4"
+	version       = "0.3.5"
 	repository    = "https://github.com/liao-hao/cpa-queue"
 	resourcePath  = "/v0/resource/plugins/cpa-queue/dashboard"
 	statusPath    = "/v0/management/cpa-queue/status"

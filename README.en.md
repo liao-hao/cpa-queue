@@ -4,9 +4,9 @@
 
 **A global and per-account concurrency limiter with a FIFO request queue for CLIProxyAPI (CPA).** A Codex WebSocket turn occupies a slot while it runs. Idle sockets consume no slots. HTTP, SSE and WebSocket requests share the same pool. The bilingual dashboard works inside CPA Manager Plus (CPAMP).
 
-**Compatibility** · CPA Queue v0.3.4 was tested with CLIProxyAPI **8.1.37**. Use a build with native plugin ABI v2 support.
+**Compatibility** · CPA Queue v0.3.5 was tested with CLIProxyAPI **8.1.37**. Use a build with native plugin ABI v2 support.
 
-On macOS, match the **CPA process architecture**. Use `darwin_amd64` for Intel CPA, including under Rosetta, and `darwin_arm64` for native Apple Silicon CPA. The v0.3.4 release omits the Intel build. You can [build it from the current source](CONTRIBUTING.md#intel-mac).
+**v0.3.5 restores Intel Mac support** and fixes the plugin load failure that caused dashboard requests to return 404. On macOS, match the CPA process architecture. Use `darwin_amd64` for Intel CPA, including under Rosetta, and `darwin_arm64` for native Apple Silicon CPA.
 
 ![CPA Queue dashboard with simulated activity, request wait times and concurrency history](docs/dashboard-en.png)
 
