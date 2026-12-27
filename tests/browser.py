@@ -681,6 +681,56 @@ async def test():
         await page.wait_for_timeout(2300)
         assert len(calls) == total
         await page.click('[data-span="5"]')
+        hover_result = await page.evaluate(
+            """async () => {
+              const box = document.querySelector('#plotArea')
+              const graph = document.querySelector('#chart')
+              const tip = document.querySelector('#tip')
+              const paths = Array.from(graph.querySelectorAll('path'))
+              let childMutations = 0
+              const observer = new MutationObserver(records => {
+                for (const r of records) {
+                  if (r.type === 'childList') childMutations++
+                }
+              })
+              observer.observe(graph, { childList: true, subtree: true })
+              const rect = box.getBoundingClientRect()
+              const nextFrame = () => new Promise(r => requestAnimationFrame(() => requestAnimationFrame(r)))
+              for (let i = 0; i < 20; i++) {
+                const x = rect.left + 40 + i * 10
+                box.dispatchEvent(new PointerEvent('pointermove', { clientX: x, clientY: rect.top + 40, bubbles: true }))
+              }
+              await nextFrame()
+              const firstVisible = !tip.hidden
+              const firstText = tip.textContent
+              const x2 = rect.left + rect.width - 40
+              for (let i = 0; i < 10; i++) {
+                box.dispatchEvent(new PointerEvent('pointermove', { clientX: x2 - i * 2, clientY: rect.top + 40, bubbles: true }))
+              }
+              await nextFrame()
+              const secondText = tip.textContent
+              // Queue a pointermove frame and immediately cancel with pointerleave.
+              box.dispatchEvent(new PointerEvent('pointermove', { clientX: rect.left + 80, clientY: rect.top + 40, bubbles: true }))
+              box.dispatchEvent(new PointerEvent('pointerleave', { bubbles: true }))
+              await nextFrame()
+              const hiddenAfterLeave = tip.hidden
+              const overlayAfterLeave = graph.querySelector('g')?.getAttribute('display')
+              const samePaths = paths.length > 0 && Array.from(graph.querySelectorAll('path')).every((p, idx) => p === paths[idx])
+              observer.disconnect()
+              return { firstVisible, firstText, secondText, hiddenAfterLeave, overlayAfterLeave, samePaths, childMutations }
+            }"""
+        )
+        assert hover_result["firstVisible"], hover_result
+        assert hover_result["firstText"] and hover_result["secondText"], hover_result
+        assert hover_result["firstText"] != hover_result["secondText"], hover_result
+        assert hover_result["hiddenAfterLeave"], hover_result
+        assert hover_result["overlayAfterLeave"] == "none", hover_result
+        assert hover_result["samePaths"], hover_result
+        assert hover_result["childMutations"] == 0, hover_result
+        await page.locator("#plotArea").press("ArrowLeft")
+        assert await page.locator("#tip").is_visible()
+        await page.locator("#plotArea").press("Escape")
+        assert not await page.locator("#tip").is_visible()
         await page.locator("#plotArea").press("ArrowLeft")
         assert await page.locator("#tip").is_visible()
         await page.click('[data-view="recent"]')
@@ -752,10 +802,151 @@ async def test():
         assert token not in await page.content()
         assert "@example." not in await page.content()
         assert not errors, errors
+        await focus_and_reconciliation(browser, html)
         await linked_dashboard(browser, html)
         await browser.close()
     print(
         "PASS bilingual dashboard, widths, themes, session, chart, paging, email masking, time zones, caller labels, conflicts"
+    )
+
+
+async def focus_and_reconciliation(browser, html):
+    ctx = await browser.new_context(
+        locale="en", viewport={"width": 1260, "height": 900}
+    )
+    page = await ctx.new_page()
+    page.set_default_timeout(8000)
+    token = secrets.token_hex(16)
+    state = snapshot()
+    errors = []
+    status_polls = []
+    await watch_storage(page, errors)
+
+    async def serve(route):
+        req = route.request
+        if req.url == PAGE:
+            return await route.fulfill(
+                content_type="text/html; charset=utf-8", body=html
+            )
+        if req.url.endswith("/health"):
+            return await route.fulfill(json={"service": "cpa-manager-plus"})
+        if req.url.endswith((STATUS, CONFIG, DIRECTORY, KEYS, ALIASES)):
+            if req.headers.get("authorization") != "Bearer " + token:
+                return await route.fulfill(status=401)
+            if req.url.endswith((KEYS, ALIASES)):
+                return await route.fulfill(json={"api-keys": [], "items": []})
+            if req.url.endswith(DIRECTORY):
+                return await route.fulfill(json=MAIL)
+            if req.url.endswith(STATUS):
+                status_polls.append(1)
+                state["now"] += 2000
+                state["accounts"][0]["peak"] = 6 + len(status_polls)
+                return await route.fulfill(json=state)
+            return await route.fulfill(
+                json={
+                    "max_concurrency": 10,
+                    "max_account_concurrency": 6,
+                    "max_queue": 10,
+                    "wait_timeout": "5s",
+                    "timezone": "Asia/Shanghai",
+                }
+            )
+        return await route.abort()
+
+    await ctx.route("**/*", serve)
+    await page.goto(PAGE)
+    await page.fill("#key", token)
+    await page.click("#enter")
+    await page.locator("#dashboard").wait_for()
+    await page.locator("#maskEmail").wait_for()
+
+    # Focus a caller button and verify it stays focused with zero blur events
+    # across 3 real 2-second live poll cycles, while reusing thead and account rows.
+    await page.evaluate(
+        """() => {
+          const btn = document.querySelectorAll('#items button.caller')[2]
+          btn.focus()
+          window._savedBtn = btn
+          window._savedHead = document.querySelector('#heads tr')
+          window._savedAccounts = Array.from(document.querySelectorAll('#accountRows .accountRow'))
+          window._blurs = 0
+          btn.addEventListener('blur', () => { window._blurs++ })
+        }"""
+    )
+    baseline_polls = len(status_polls)
+    while len(status_polls) < baseline_polls + 3:
+        await page.wait_for_timeout(200)
+    await page.wait_for_timeout(150)
+
+    retained = await page.evaluate(
+        """() => {
+          const accounts = Array.from(document.querySelectorAll('#accountRows .accountRow'))
+          return {
+            sameFocus: document.activeElement === window._savedBtn,
+            blurs: window._blurs,
+            sameHead: document.querySelector('#heads tr') === window._savedHead,
+            sameAccounts:
+              accounts.length === window._savedAccounts.length &&
+              accounts.every((el, idx) => el === window._savedAccounts[idx]),
+            firstAccountText: accounts[0]?.textContent || '',
+          }
+        }"""
+    )
+    assert retained["sameFocus"], retained
+    assert retained["blurs"] == 0, retained
+    assert retained["sameHead"], retained
+    assert retained["sameAccounts"], retained
+    assert f"Peak today {6 + len(status_polls)}" in retained["firstAccountText"], retained
+
+    async def trigger_refresh():
+        before = len(status_polls)
+        await page.evaluate("() => document.dispatchEvent(new Event('visibilitychange'))")
+        while len(status_polls) == before:
+            await page.wait_for_timeout(50)
+        await page.wait_for_timeout(100)
+
+    # 1) Middle focused row departs -> focus moves to next row's button.caller.
+    await page.evaluate(
+        "() => document.querySelectorAll('#items button.caller')[2].focus()"
+    )
+    next_row_key = f"active:{state['active'][3]['number']}"
+    state["active"].pop(2)
+    await trigger_refresh()
+    focused_key = await page.evaluate(
+        "() => document.activeElement?.closest('tr')?.dataset.rowKey || ''"
+    )
+    assert focused_key == next_row_key, (focused_key, next_row_key)
+
+    # 2) Last focused row departs -> focus moves to previous row's button.caller.
+    await page.evaluate(
+        """() => {
+          const btns = document.querySelectorAll('#items button.caller')
+          btns[btns.length - 1].focus()
+        }"""
+    )
+    prev_row_key = f"active:{state['active'][-2]['number']}"
+    state["active"].pop()
+    await trigger_refresh()
+    focused_key = await page.evaluate(
+        "() => document.activeElement?.closest('tr')?.dataset.rowKey || ''"
+    )
+    assert focused_key == prev_row_key, (focused_key, prev_row_key)
+
+    # 3) All rows depart -> focus moves to active tab button in #tabs.
+    state["active"].clear()
+    await trigger_refresh()
+    focused_tab = await page.evaluate(
+        """() => {
+          const el = document.activeElement
+          return el?.matches('#tabs [data-view][aria-pressed="true"]') ? el.dataset.view : ''
+        }"""
+    )
+    assert focused_tab == "active", focused_tab
+
+    assert not errors, errors
+    await ctx.close()
+    print(
+        "PASS live table focus retention, account row reuse, and departing row focus restoration"
     )
 
 

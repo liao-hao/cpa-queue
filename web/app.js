@@ -556,7 +556,10 @@
     $("activeBar").replaceChildren();
     $("queueBar").replaceChildren();
     page = 0;
+    cancelHoverFrame();
     hover = null;
+    chartState = null;
+    lastHoverIndex = -1;
     $("chart").replaceChildren();
     show("tip", false);
     show("toast", false);
@@ -878,6 +881,58 @@
     renderAccounts(state);
     table();
   };
+  function setText(el, value) {
+    const text = String(value);
+    if (el.textContent !== text) el.textContent = text;
+  }
+  function reconcile(container, items, getKey, create, update) {
+    const existing = new Map();
+    for (const child of Array.from(container.children)) {
+      const k = child.dataset.rowKey;
+      if (k !== undefined && !existing.has(k)) existing.set(k, child);
+    }
+    const desired = [];
+    const keep = new Set();
+    for (let i = 0; i < items.length; i++) {
+      const item = items[i];
+      const k = String(getKey(item, i));
+      let node = existing.get(k);
+      if (node) {
+        existing.delete(k);
+      } else {
+        node = create(item, i);
+        node.dataset.rowKey = k;
+      }
+      update(node, item, i);
+      desired.push(node);
+      keep.add(node);
+    }
+    for (const child of Array.from(container.children)) {
+      if (!keep.has(child)) child.remove();
+    }
+    const activeEl = document.activeElement;
+    const preserveFocus =
+      activeEl &&
+      container.contains(activeEl) &&
+      desired.some((node) => node.contains(activeEl));
+    for (let i = 0; i < desired.length; i++) {
+      const node = desired[i];
+      const current = container.children[i] || null;
+      if (node === current) continue;
+      if (
+        typeof container.moveBefore === "function" &&
+        node.parentNode === container
+      )
+        container.moveBefore(node, current);
+      else container.insertBefore(node, current);
+    }
+    if (
+      preserveFocus &&
+      activeEl.isConnected &&
+      document.activeElement !== activeEl
+    )
+      activeEl.focus({ preventScroll: true });
+  }
   function renderAccounts(s) {
     const known = new Map((s.accounts || []).map((a) => [a.code, a]));
     const accounts = Array.from(known.values());
@@ -907,34 +962,53 @@
       "moreAccounts",
       accountsExpanded ? t("fewerAccounts") : t("moreAccounts", total),
     );
-    const nodes = [];
-    for (const a of accountsExpanded ? accounts : accounts.slice(0, 6)) {
-      const row = element("div", undefined, "accountRow");
-      const name = element("span", accountName(a.code), "accountName");
-      name.title = name.textContent;
-      if (!directory.get(a.code)?.email) name.classList.add("mono");
-      const count = element("span", undefined, "accountUsage");
-      count.append(
-        element("b", a.running),
-        document.createTextNode(limit ? " / " + limit : ""),
-      );
-      const track = element("div", undefined, "track");
-      const fill = element("i");
-      fill.style.width =
-        Math.min(100, (100 * a.running) / (limit || s.limit)) + "%";
-      track.append(fill);
-      if (limit && a.running >= limit) row.classList.add("atCapacity");
-      row.append(
-        name,
-        count,
-        track,
-        element("span", t("queueCount", a.waiting), a.waiting ? "amber" : ""),
-        element("span", t("peakCount", a.peak)),
-      );
-      nodes.push(row);
+    const visible = accountsExpanded ? accounts : accounts.slice(0, 6);
+    const rowsEl = $("accountRows");
+    if (!visible.length) {
+      if (
+        rowsEl.children.length === 1 &&
+        rowsEl.firstElementChild.tagName === "SMALL" &&
+        rowsEl.firstElementChild.dataset.rowKey === undefined
+      )
+        setText(rowsEl.firstElementChild, t("noAccounts"));
+      else rowsEl.replaceChildren(element("small", t("noAccounts")));
+      return;
     }
-    if (!nodes.length) nodes.push(element("small", t("noAccounts")));
-    $("accountRows").replaceChildren(...nodes);
+    reconcile(
+      rowsEl,
+      visible,
+      (a) => a.code,
+      () => {
+        const row = element("div", undefined, "accountRow");
+        const name = element("span", "", "accountName");
+        const count = element("span", undefined, "accountUsage");
+        count.append(element("b", ""), document.createTextNode(""));
+        const track = element("div", undefined, "track");
+        track.append(element("i"));
+        row.append(name, count, track, element("span", ""), element("span", ""));
+        return row;
+      },
+      (row, a) => {
+        const [name, count, track, waiting, peak] = row.children;
+        const label = accountName(a.code);
+        setText(name, label);
+        if (name.title !== label) name.title = label;
+        name.classList.toggle("mono", !directory.get(a.code)?.email);
+        setText(count.firstChild, a.running);
+        const limitText = limit ? " / " + limit : "";
+        if (count.childNodes[1].nodeValue !== limitText)
+          count.childNodes[1].nodeValue = limitText;
+        const width =
+          Math.min(100, (100 * a.running) / (limit || s.limit)) + "%";
+        if (track.firstChild.style.width !== width)
+          track.firstChild.style.width = width;
+        row.classList.toggle("atCapacity", Boolean(limit && a.running >= limit));
+        setText(waiting, t("queueCount", a.waiting));
+        const waitClass = a.waiting ? "amber" : "";
+        if (waiting.className !== waitClass) waiting.className = waitClass;
+        setText(peak, t("peakCount", a.peak));
+      },
+    );
   }
   $("moreAccounts").onclick = () => {
     accountsExpanded = !accountsExpanded;
@@ -952,81 +1026,200 @@
       state.accountLimit || state.accounts?.length || directory.size,
     );
     if (includeAccounts) headings[view].splice(3, 0, "account");
-    const head = element("tr");
-    headings[view].forEach((k) => head.append(element("th", t(k))));
-    $("heads").replaceChildren(head);
+    const headsEl = $("heads");
+    const headKey = `${lang}:${view}:${Number(includeAccounts)}`;
+    if (!headsEl.firstElementChild || headsEl.dataset.headKey !== headKey) {
+      const head = element("tr");
+      headings[view].forEach((k) => head.append(element("th", t(k))));
+      headsEl.replaceChildren(head);
+      headsEl.dataset.headKey = headKey;
+    }
     page = Math.max(0, Math.min(page, Math.ceil(data.length / size) - 1));
-    const start = page * size,
-      rows = [];
-    data.slice(start, start + size).forEach((r, i) => {
-      const tr = element("tr");
-      tr.append(
-        element(
-          "td",
+    const start = page * size;
+    const slice = data.slice(start, start + size);
+    const rowKey = (r) =>
+      view === "recent"
+        ? `${view}:${r.number}:${r.outcome || ""}:${r.at}`
+        : `${view}:${r.number}`;
+    const itemsEl = $("items");
+    const activeEl = document.activeElement;
+    const focusedRow =
+      activeEl && itemsEl.contains(activeEl) ? activeEl.closest("tr") : null;
+    let departing = false,
+      focusedIndex = -1,
+      afterKeys = [],
+      beforeKeys = [];
+    if (focusedRow) {
+      const oldRows = Array.from(itemsEl.children);
+      focusedIndex = oldRows.indexOf(focusedRow);
+      const focusedKey = focusedRow.dataset.rowKey;
+      const nextKeys = new Set(slice.map(rowKey));
+      if (!nextKeys.has(focusedKey)) {
+        departing = true;
+        afterKeys = oldRows
+          .slice(focusedIndex + 1)
+          .map((tr) => tr.dataset.rowKey);
+        beforeKeys = oldRows
+          .slice(0, focusedIndex)
+          .reverse()
+          .map((tr) => tr.dataset.rowKey);
+      }
+    }
+    reconcile(
+      itemsEl,
+      slice,
+      rowKey,
+      () => {
+        const tr = element("tr");
+        const count = includeAccounts ? 6 : 5;
+        for (let j = 0; j < count; j++) tr.append(element("td"));
+        return tr;
+      },
+      (tr, r, i) => {
+        if (includeAccounts && tr.cells.length === 5)
+          tr.insertBefore(element("td", undefined, "accountCell"), tr.cells[3]);
+        else if (!includeAccounts && tr.cells.length === 6) tr.cells[3].remove();
+        setText(
+          tr.cells[0],
           view === "recent"
             ? shortTime(r.at)
             : "#" + (view === "queue" ? start + i + 1 : r.number),
-        ),
-      );
-      const info = callers.get(r.caller);
-      const name = r.label || info?.name;
-      const caller = element(
-        "td",
-        name ||
+        );
+        const info = callers.get(r.caller);
+        const name = r.label || info?.name;
+        const callerText =
+          name ||
           info?.mask ||
           (r.caller &&
           !callers.size &&
           (!nextCallerRefresh || nextCallerRefresh === Infinity)
             ? "…"
             : r.caller) ||
-          t("unknown"),
-        name ? "" : "mono",
-      );
-      if (r.caller) {
-        const btn = element("button", caller.textContent, "caller");
-        title(btn, t("useCode") + " · " + (info?.mask || r.caller));
-        btn.onclick = () => {
-          openSettings(r.caller);
-        };
-        caller.replaceChildren(btn);
+          t("unknown");
+        const callerCell = tr.cells[1];
+        const callerClass = name ? "" : "mono";
+        if (callerCell.className !== callerClass)
+          callerCell.className = callerClass;
+        if (r.caller) {
+          let btn = callerCell.firstElementChild;
+          if (
+            !btn ||
+            btn.tagName !== "BUTTON" ||
+            !btn.classList.contains("caller")
+          ) {
+            btn = element("button", callerText, "caller");
+            btn.onclick = () => {
+              openSettings(btn.dataset.caller);
+            };
+            callerCell.replaceChildren(btn);
+          } else {
+            setText(btn, callerText);
+          }
+          btn.dataset.caller = r.caller;
+          const btnTitle = t("useCode") + " · " + (info?.mask || r.caller);
+          if (btn.title !== btnTitle) title(btn, btnTitle);
+        } else {
+          if (callerCell.firstElementChild) callerCell.replaceChildren();
+          setText(callerCell, callerText);
+        }
+        setText(tr.cells[2], r.model);
+        if (includeAccounts) {
+          const account = tr.cells[3];
+          if (account.className !== "accountCell")
+            account.className = "accountCell";
+          const accountText = r.account
+            ? accountName(r.account)
+            : t("unknownAccount");
+          setText(account, accountText);
+          if (r.account) {
+            if (account.title !== accountText) account.title = accountText;
+          } else if (account.hasAttribute("title")) {
+            account.removeAttribute("title");
+          }
+        }
+        const offset = includeAccounts ? 4 : 3;
+        const a = tr.cells[offset],
+          b = tr.cells[offset + 1];
+        if (view === "recent") {
+          delete a.dataset.since;
+          delete a.dataset.until;
+          setText(a, human(r.waitMs));
+          delete b.dataset.since;
+          delete b.dataset.until;
+          if (b.className) b.className = "";
+          const pillText = t(
+            r.outcome === "timeout" ? "timeoutEvent" : r.outcome,
+          );
+          const pillClass = "pill " + r.outcome;
+          let pill = b.firstElementChild;
+          if (!pill || pill.tagName !== "SPAN") {
+            pill = element("span", pillText, pillClass);
+            b.replaceChildren(pill);
+          } else {
+            setText(pill, pillText);
+            if (pill.className !== pillClass) pill.className = pillClass;
+          }
+        } else {
+          if (view === "active") {
+            delete a.dataset.since;
+            setText(a, shortTime(r.at));
+          } else if (a.dataset.since !== String(r.at)) {
+            a.dataset.since = String(r.at);
+          }
+          if (view === "queue") {
+            delete b.dataset.since;
+            if (b.dataset.until !== String(r.deadline))
+              b.dataset.until = String(r.deadline);
+            if (b.className !== "amber") b.className = "amber";
+          } else {
+            delete b.dataset.until;
+            if (b.className) b.className = "";
+            if (b.dataset.since !== String(r.at))
+              b.dataset.since = String(r.at);
+          }
+        }
+        for (let j = 0; j < tr.cells.length; j++) {
+          const colName = t(headings[view][j]);
+          if (tr.cells[j].dataset.name !== colName)
+            tr.cells[j].dataset.name = colName;
+        }
+      },
+    );
+    if (departing) {
+      const newRows = Array.from(itemsEl.children);
+      const byKey = new Map(newRows.map((tr) => [tr.dataset.rowKey, tr]));
+      let target = null;
+      for (const k of afterKeys) {
+        target = byKey.get(k)?.querySelector("button.caller") || null;
+        if (target) break;
       }
-      tr.append(caller, element("td", r.model));
-      if (includeAccounts) {
-        const account = element(
-          "td",
-          r.account ? accountName(r.account) : t("unknownAccount"),
-          "accountCell",
-        );
-        if (r.account) account.title = account.textContent;
-        tr.append(account);
+      if (!target) {
+        for (const k of beforeKeys) {
+          target = byKey.get(k)?.querySelector("button.caller") || null;
+          if (target) break;
+        }
       }
-      const a = element("td"),
-        b = element("td");
-      if (view === "recent") {
-        a.textContent = human(r.waitMs);
-        b.append(
-          element(
-            "span",
-            t(r.outcome === "timeout" ? "timeoutEvent" : r.outcome),
-            "pill " + r.outcome,
-          ),
-        );
-      } else {
-        if (view === "active") a.textContent = shortTime(r.at);
-        else a.dataset.since = r.at;
-        if (view === "queue") {
-          b.dataset.until = r.deadline;
-          b.className = "amber";
-        } else b.dataset.since = r.at;
+      if (!target) {
+        for (let j = focusedIndex; j < newRows.length; j++) {
+          target = newRows[j].querySelector("button.caller");
+          if (target) break;
+        }
       }
-      tr.append(a, b);
-      Array.from(tr.cells).forEach(
-        (cell, j) => (cell.dataset.name = t(headings[view][j])),
-      );
-      rows.push(tr);
-    });
-    $("items").replaceChildren(...rows);
-    show("empty", !rows.length);
+      if (!target) {
+        for (
+          let j = Math.min(focusedIndex, newRows.length) - 1;
+          j >= 0;
+          j--
+        ) {
+          target = newRows[j].querySelector("button.caller");
+          if (target) break;
+        }
+      }
+      if (!target)
+        target = $("tabs").querySelector('[data-view][aria-pressed="true"]');
+      target?.focus({ preventScroll: true });
+    }
+    show("empty", !slice.length);
     set("emptyLabel", t("empty" + suffix()));
     set("tableInfo", t("info" + suffix()));
     show("pager", data.length > size);
@@ -1080,16 +1273,96 @@
     document
       .querySelectorAll("[data-span]")
       .forEach((x) => x.setAttribute("aria-pressed", String(x === b)));
+    cancelHoverFrame();
     hover = null;
     chart();
   };
-  let hover = null;
+  let hover = null,
+    chartState = null,
+    lastHoverIndex = -1,
+    hoverRaf = 0,
+    pendingClientX = 0;
+  function cancelHoverFrame() {
+    if (hoverRaf) {
+      cancelAnimationFrame(hoverRaf);
+      hoverRaf = 0;
+    }
+  }
   const graph = $("chart"),
     box = $("plotArea");
+  function renderHover() {
+    if (!chartState || hover === null) {
+      lastHoverIndex = -1;
+      chartState?.overlay.setAttribute("display", "none");
+      show("tip", false);
+      return;
+    }
+    const {
+      points,
+      w,
+      left,
+      right,
+      top,
+      bottom,
+      start,
+      end,
+      high,
+      overlay,
+      line,
+      dotActive,
+      dotQueue,
+    } = chartState;
+    const i = Math.max(
+      0,
+      Math.min(
+        points.length - 1,
+        Math.floor(((hover - left) / (right - left)) * span * 12) -
+          span * 12 +
+          points.length,
+      ),
+    );
+    if (i === lastHoverIndex) return;
+    lastHoverIndex = i;
+    const p = points[i],
+      px = left + ((p[0] - start) / (end - start)) * (right - left),
+      y = (n) => bottom - (n / high) * (bottom - top);
+    line.setAttribute("x1", px);
+    line.setAttribute("x2", px);
+    dotActive.setAttribute("cx", px);
+    dotActive.setAttribute("cy", y(p[1]));
+    dotQueue.setAttribute("cx", px);
+    dotQueue.setAttribute("cy", y(p[2]));
+    overlay.removeAttribute("display");
+    show("tip", true);
+    const tip = $("tip");
+    set(
+      "tip",
+      shortTime(p[0]) +
+        "\n" +
+        t("peakHint") +
+        "  " +
+        p[1] +
+        "\n" +
+        t("queueHint") +
+        "  " +
+        p[2],
+    );
+    const tipWidth = tip.offsetWidth;
+    tip.style.left =
+      Math.max(
+        0,
+        Math.min(w - tipWidth, px > w * 0.6 ? px - tipWidth - 10 : px + 10),
+      ) + "px";
+  }
   function chart() {
     if (!state || !box.clientWidth) return;
     const points = state.series.slice(-span * 12);
-    if (!points.length) return;
+    if (!points.length) {
+      chartState = null;
+      lastHoverIndex = -1;
+      show("tip", false);
+      return;
+    }
     const w = box.clientWidth,
       h = box.clientHeight,
       left = 29,
@@ -1181,68 +1454,65 @@
         fill: color,
       });
     }
-    show("tip", hover !== null);
-    if (hover !== null) {
-      const i = Math.max(
-        0,
-        Math.min(
-          points.length - 1,
-          Math.floor(((hover - left) / (right - left)) * span * 12) -
-            span * 12 +
-            points.length,
-        ),
-      );
-      const p = points[i],
-        px = x(p[0]);
-      svg("line", {
-        x1: px,
-        x2: px,
+    const overlay = svg("g", { display: "none" });
+    const line = svg(
+      "line",
+      {
         y1: top,
         y2: bottom,
         stroke: "var(--muted)",
         "stroke-dasharray": "3 3",
-      });
-      [1, 2].forEach((j) =>
-        svg("circle", {
-          cx: px,
-          cy: y(p[j]),
-          r: 3,
-          fill: j === 1 ? "var(--teal)" : "var(--hot)",
-        }),
-      );
-      set(
-        "tip",
-        shortTime(p[0]) +
-          "\n" +
-          t("peakHint") +
-          "  " +
-          p[1] +
-          "\n" +
-          t("queueHint") +
-          "  " +
-          p[2],
-      );
-      $("tip").style.left =
-        Math.max(
-          0,
-          Math.min(
-            w - $("tip").offsetWidth,
-            px > w * 0.6 ? px - $("tip").offsetWidth - 10 : px + 10,
-          ),
-        ) + "px";
-    }
+      },
+      overlay,
+    );
+    const dotActive = svg(
+      "circle",
+      { r: 3, fill: "var(--teal)" },
+      overlay,
+    );
+    const dotQueue = svg(
+      "circle",
+      { r: 3, fill: "var(--hot)" },
+      overlay,
+    );
+    chartState = {
+      points,
+      w,
+      h,
+      left,
+      right,
+      top,
+      bottom,
+      start,
+      end,
+      high,
+      overlay,
+      line,
+      dotActive,
+      dotQueue,
+    };
+    lastHoverIndex = -1;
+    renderHover();
   }
   box.onpointermove = (e) => {
-    hover = e.clientX - box.getBoundingClientRect().left;
-    chart();
+    pendingClientX = e.clientX;
+    if (hoverRaf) return;
+    hoverRaf = requestAnimationFrame(() => {
+      hoverRaf = 0;
+      if (!chartState) return;
+      hover = pendingClientX - box.getBoundingClientRect().left;
+      renderHover();
+    });
   };
   box.onpointerleave = box.onblur = () => {
+    cancelHoverFrame();
     hover = null;
-    chart();
+    renderHover();
   };
   box.onkeydown = (e) => {
     if (!["ArrowLeft", "ArrowRight", "Escape"].includes(e.key)) return;
     e.preventDefault();
+    cancelHoverFrame();
     hover =
       e.key === "Escape"
         ? null
@@ -1255,7 +1525,7 @@
                   (span * 12),
             ),
           );
-    chart();
+    renderHover();
   };
   new ResizeObserver(() => {
     if (state) chart();
