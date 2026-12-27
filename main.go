@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	version       = "0.3.5"
+	version       = "0.3.6"
 	repository    = "https://github.com/liao-hao/cpa-queue"
 	resourcePath  = "/v0/resource/plugins/cpa-queue/dashboard"
 	statusPath    = "/v0/management/cpa-queue/status"
@@ -72,7 +72,7 @@ func register() registration {
 				{Name: "max_account_concurrency", Type: pluginapi.ConfigFieldTypeInteger, Default: c.PerAccount, Description: "单账号并发上限 · Per credential (0 = off, 1–1000)"},
 				{Name: "max_queue", Type: pluginapi.ConfigFieldTypeInteger, Default: c.Queue, Description: "排队上限 · Waiting requests (0–1000)"},
 				{Name: "wait_timeout", Type: pluginapi.ConfigFieldTypeString, Default: c.Wait.String(), Description: "最长等待 · Wait duration (0s–30s, e.g. 500ms)"},
-				{Name: "timezone", Type: pluginapi.ConfigFieldTypeString, Default: c.Timezone, Description: "统计时区 · IANA timezone for daily counters"},
+				{Name: "timezone", Type: pluginapi.ConfigFieldTypeString, Default: c.Timezone, Description: "统计时区 · IANA timezone or UTC offset (e.g. UTC+8)"},
 				{Name: "caller_aliases", Type: pluginapi.ConfigFieldTypeObject, Description: "调用方备注 · Map dashboard caller IDs to labels. Never enter API keys."},
 			},
 		},

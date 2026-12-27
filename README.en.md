@@ -4,9 +4,11 @@
 
 **A global and per-account concurrency limiter with a FIFO request queue for CLIProxyAPI (CPA).** A Codex WebSocket turn occupies a slot while it runs. Idle sockets consume no slots. HTTP, SSE and WebSocket requests share the same pool. The bilingual dashboard works inside CPA Manager Plus (CPAMP).
 
-**Compatibility** · CPA Queue v0.3.5 was tested with CLIProxyAPI **8.1.37**. Use a build with native plugin ABI v2 support.
+**Compatibility** · CPA Queue v0.3.6 was tested with CLIProxyAPI **8.1.37**. Use a build with native plugin ABI v2 support.
 
-**v0.3.5 restores Intel Mac support** and fixes the plugin load failure that caused dashboard requests to return 404. On macOS, match the CPA process architecture. Use `darwin_amd64` for Intel CPA, including under Rosetta, and `darwin_arm64` for native Apple Silicon CPA.
+**v0.3.6** lets you pick a preset, use your device time zone, or enter a custom value for daily stats.
+
+**Intel Mac support.** On macOS, match the CPA process architecture. Use `darwin_amd64` for Intel CPA, including under Rosetta, and `darwin_arm64` for native Apple Silicon CPA.
 
 ![CPA Queue dashboard with simulated activity, request wait times and concurrency history](docs/dashboard-en.png)
 
@@ -80,7 +82,7 @@ plugins:
 | `max_account_concurrency` | `0` | Off at 0. Set 1 to 1000 for a limit per upstream credential. |
 | `max_queue` | `10` | Waiting requests, 0 to 1000 |
 | `wait_timeout` | `5s` | From 0 to 30 seconds in whole milliseconds, e.g. `500ms` |
-| `timezone` | `UTC` | IANA time zone for daily rollovers. `Local` is rejected. Changing it resets the daily counters. |
+| `timezone` | `UTC` | Time zone for daily rollovers. Accepts IANA names such as `Asia/Shanghai` or fixed offsets such as `UTC+8`, from `-12:00` to `+14:00`. `Local` is rejected. Changing it resets the daily counters. |
 | `caller_aliases` | empty | Map the dashboard's 12-character caller IDs to display names. |
 
 Set either queue capacity or wait timeout to zero to reject excess demand immediately. Lowering a limit leaves running requests intact. Existing waiters retain their original deadlines. Large queued payloads still consume host memory. Start with a short queue and observe your workload.

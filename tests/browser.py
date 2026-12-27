@@ -102,7 +102,7 @@ def snapshot():
     )
     recent[6].update(waitMs=0, outcome="full")
     return {
-        "version": "0.3.5",
+        "version": "0.3.6",
         "now": now,
         "timezone": "Asia/Shanghai",
         "limit": 10,
@@ -584,6 +584,7 @@ async def test():
                     accountLimit=config["max_account_concurrency"],
                     timeoutMs=int(config["wait_timeout"][:-2]),
                     queueLimit=config["max_queue"],
+                    timezone=config["timezone"],
                 )
             return await route.fulfill(json=config)
         return await route.abort()
@@ -593,7 +594,9 @@ async def test():
             channel=os.getenv("CHROME_CHANNEL", "chrome") or None, headless=True
         )
         page = await browser.new_page(
-            locale="zh-CN", viewport={"width": 1260, "height": 956}
+            locale="zh-CN",
+            timezone_id="Asia/Kolkata",
+            viewport={"width": 1260, "height": 956},
         )
         page.set_default_timeout(5000)
         await page.route("**/*", mock)
@@ -634,8 +637,41 @@ async def test():
         await page.click("#settings")
         await page.locator("#save:enabled").wait_for()
         assert await page.locator("#accountsEditor").count() == 0
+        zone = page.locator("#cfgZone")
+        custom_zone = page.locator("#cfgCustomZone")
+        assert await zone.input_value() == "Asia/Shanghai"
+        assert not await custom_zone.is_visible()
         await page.mouse.move(0, 0)
         await shot("settings")
+        await zone.select_option("Asia/Tokyo")
+        await page.click("#save")
+        await page.locator("#editor").wait_for(state="hidden")
+        assert config["timezone"] == "Asia/Tokyo"
+        await page.click("#settings")
+        await page.locator("#save:enabled").wait_for()
+        assert await zone.input_value() == "Asia/Tokyo"
+        await page.click("#useLocalZone")
+        assert await zone.input_value() == "__custom__"
+        assert await custom_zone.is_visible()
+        assert await custom_zone.input_value() in ("Asia/Kolkata", "Asia/Calcutta")
+        await custom_zone.fill("UTC+8:60")
+        await page.click("#save")
+        await page.locator("#formError").wait_for()
+        assert config["timezone"] == "Asia/Tokyo"
+        await custom_zone.fill("UTC+8")
+        await page.click("#save")
+        await page.locator("#editor").wait_for(state="hidden")
+        assert config["timezone"] == "UTC+8"
+        fixed_time = await page.evaluate(
+            """ms => new Date(ms + 8 * 3600000).toISOString().slice(11, 19)""",
+            state["daily"]["since"],
+        )
+        assert f"{fixed_time} 起 · UTC+8" in await page.locator("#since").inner_text()
+        await page.click("#settings")
+        await page.locator("#save:enabled").wait_for()
+        assert await zone.input_value() == "__custom__"
+        assert await custom_zone.is_visible()
+        assert await custom_zone.input_value() == "UTC+8"
         await page.click("#discard")
         await page.click("#locale")
         await page.mouse.move(0, 0)
@@ -719,7 +755,7 @@ async def test():
         await linked_dashboard(browser, html)
         await browser.close()
     print(
-        "PASS bilingual dashboard, widths, themes, session, chart, paging, email masking, caller labels, conflicts"
+        "PASS bilingual dashboard, widths, themes, session, chart, paging, email masking, time zones, caller labels, conflicts"
     )
 
 

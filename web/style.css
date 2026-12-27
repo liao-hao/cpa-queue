@@ -562,7 +562,8 @@ form label {
   font-weight: 550;
   color: var(--fg);
 }
-form input {
+form input,
+form select {
   display: block;
   padding: 10px;
   width: 100%;
@@ -576,7 +577,8 @@ form input {
   border: 1px solid var(--line);
   margin-top: 6px;
 }
-form input:focus {
+form input:focus,
+form select:focus {
   outline: 2px solid var(--teal);
   outline-offset: 1px;
 }
@@ -924,6 +926,17 @@ html .caller:hover:not(:disabled) {
 }
 .fields .zone {
   grid-column: 1/-1;
+  min-width: 0;
+}
+.zone-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+#useLocalZone {
+  padding: 4px 8px;
+  font-size: 12px;
 }
 .fields label {
   min-width: 0;

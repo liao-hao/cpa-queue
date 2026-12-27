@@ -94,6 +94,21 @@
     updated: "更新于",
     interval: "每 2 秒刷新",
     zone: "统计时区",
+    useLocalZone: "使用本机时区",
+    customZone: "自定义时区…",
+    zonePlaceholder: "Asia/Shanghai 或 UTC+8",
+    zone0: "UTC+0 · 协调世界时 (UTC)",
+    zone1: "UTC+8 · 北京 / 上海 (Asia/Shanghai)",
+    zone2: "UTC+8 · 香港 (Asia/Hong_Kong)",
+    zone3: "UTC+8 · 台北 (Asia/Taipei)",
+    zone4: "UTC+8 · 新加坡 (Asia/Singapore)",
+    zone5: "UTC+9 · 东京 (Asia/Tokyo)",
+    zone6: "UTC+9 · 首尔 (Asia/Seoul)",
+    zone7: "UTC-8/-7 · 洛杉矶 (America/Los_Angeles)",
+    zone8: "UTC-5/-4 · 纽约 (America/New_York)",
+    zone9: "UTC+0/+1 · 伦敦 (Europe/London)",
+    zone10: "UTC+1/+2 · 柏林 (Europe/Berlin)",
+    zone11: "UTC+10/+11 · 悉尼 (Australia/Sydney)",
     scope:
       "HTTP 和 WebSocket 共享名额。每份上游凭据单独计数，单账号上限填 0 可关闭。调低上限不打断正在执行的请求。",
 
@@ -213,6 +228,21 @@
     updated: "Updated",
     interval: "2s refresh",
     zone: "Stats time zone",
+    useLocalZone: "Use device time zone",
+    customZone: "Custom time zone…",
+    zonePlaceholder: "Asia/Shanghai or UTC+8",
+    zone0: "UTC+0 · Coordinated Universal Time (UTC)",
+    zone1: "UTC+8 · Beijing / Shanghai (Asia/Shanghai)",
+    zone2: "UTC+8 · Hong Kong (Asia/Hong_Kong)",
+    zone3: "UTC+8 · Taipei (Asia/Taipei)",
+    zone4: "UTC+8 · Singapore (Asia/Singapore)",
+    zone5: "UTC+9 · Tokyo (Asia/Tokyo)",
+    zone6: "UTC+9 · Seoul (Asia/Seoul)",
+    zone7: "UTC-8/-7 · Los Angeles (America/Los_Angeles)",
+    zone8: "UTC-5/-4 · New York (America/New_York)",
+    zone9: "UTC+0/+1 · London (Europe/London)",
+    zone10: "UTC+1/+2 · Berlin (Europe/Berlin)",
+    zone11: "UTC+10/+11 · Sydney (Australia/Sydney)",
     scope:
       "HTTP and WebSocket share capacity. Each upstream credential counts separately. Use 0 to disable its limit. Lowering a limit leaves running requests alone.",
 
@@ -270,7 +300,7 @@
     session = 0,
     editing = null,
     saving = false;
-  let fmt, fmtZone, requestedZone;
+  let fmt, fmtZone, requestedZone, clockOffset;
   const api = "/v0/management/cpa-queue/status",
     directoryPath = "/v0/management/cpa-queue/accounts",
     keysPath = "/v0/management/api-keys",
@@ -281,18 +311,28 @@
     el.title = label;
     el.setAttribute("aria-label", label);
   };
+  function offsetMinutes(zone) {
+    const match = /^(?:UTC|GMT)?([+-])([0-9]{1,2})(?::([0-9]{2}))?$/i.exec(zone);
+    if (!match) return null;
+    const minutes = Number(match[3] || 0);
+    const sign = match[1] === "-" ? -1 : 1;
+    const offset = sign * (Number(match[2]) * 60 + minutes);
+    return minutes <= 59 && offset >= -720 && offset <= 840 ? offset : NaN;
+  }
   const shortTime = (ms, seconds = true) => {
-    const zone = state.timezone;
+    const zone = state.timezone.trim();
     if (!fmt || requestedZone !== zone) {
       requestedZone = zone;
       fmtZone = zone;
+      const offset = offsetMinutes(zone);
+      clockOffset = Number.isFinite(offset) ? offset * 60000 : 0;
       try {
         fmt = new Intl.DateTimeFormat("en-GB", {
           hour: "2-digit",
           minute: "2-digit",
           second: "2-digit",
           hourCycle: "h23",
-          timeZone: zone,
+          timeZone: Number.isFinite(offset) ? "UTC" : zone,
         });
       } catch {
         fmt = new Intl.DateTimeFormat("en-GB", {
@@ -303,7 +343,7 @@
         fmtZone = "UTC";
       }
     }
-    const result = fmt.format(ms);
+    const result = fmt.format(ms + clockOffset);
     return seconds ? result : result.slice(0, 5);
   };
   const seconds = (ms) => (Math.max(0, ms) / 1000).toFixed(1);
@@ -322,6 +362,8 @@
     document
       .querySelectorAll("[data-tip]")
       .forEach((e) => title(e, t(e.dataset.tip)));
+    $("cfgCustomZone").placeholder = t("zonePlaceholder");
+    $("cfgCustomZone").setAttribute("aria-label", t("customZone"));
     title($("settings"), t("settings"));
     set("locale", lang === "zh" ? "EN" : "中文");
     title($("locale"), lang === "zh" ? "English" : "简体中文");
@@ -1267,6 +1309,25 @@
     ]);
   }
   let editorSession = 0;
+  const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
+  show("useLocalZone", Boolean(localZone));
+  function updateZoneInput() {
+    const custom = $("cfgZone").value === "__custom__";
+    show("cfgCustomZone", custom);
+    $("cfgCustomZone").required = custom;
+  }
+  function selectZone(value) {
+    const zone = value.trim();
+    $("cfgZone").value = zone;
+    $("cfgCustomZone").value = "";
+    if (!$("cfgZone").value) {
+      $("cfgZone").value = "__custom__";
+      $("cfgCustomZone").value = zone;
+    }
+    updateZoneInput();
+  }
+  $("cfgZone").onchange = updateZoneInput;
+  $("useLocalZone").onclick = () => selectZone(localZone);
   async function openSettings(focusCode = "") {
     if (!state || $("editor").open) return;
     const current = session;
@@ -1278,10 +1339,10 @@
     $("cfgLimit").value = state.limit;
     $("cfgQueue").value = state.queueLimit;
     $("cfgWait").value = state.timeoutMs / 1000;
-    $("cfgZone").value = state.timezone;
+    selectZone(state.timezone);
     message("formError", "");
     $("config")
-      .querySelectorAll("input")
+      .querySelectorAll("input, select, #useLocalZone")
       .forEach((n) => (n.disabled = true));
     $("editor").showModal();
     const opening = ++editorSession;
@@ -1296,7 +1357,7 @@
       $("cfgLimit").value = live.limit;
       $("cfgQueue").value = live.queueLimit;
       $("cfgWait").value = live.timeoutMs / 1000;
-      $("cfgZone").value = live.timezone;
+      selectZone(live.timezone);
       editing = {
         stamp: configStamp(cfg),
         aliases: cfg.caller_aliases || {},
@@ -1305,7 +1366,7 @@
       const focus = populateCallers(focusCode);
       if (focus) $("aliases").open = true;
       $("config")
-        .querySelectorAll("input")
+        .querySelectorAll("input, select, #useLocalZone")
         .forEach((n) => (n.disabled = false));
       $("save").disabled = false;
       focus?.children[1].focus();
@@ -1336,13 +1397,22 @@
         accountLimit = Number($("cfgAccount").value),
         queue = Number($("cfgQueue").value),
         wait = Math.round(Number($("cfgWait").value) * 1000);
-      const timezone = $("cfgZone").value.trim();
-      if (!timezone || timezone.startsWith("+") || timezone.startsWith("-"))
-        throw new Error("timeZoneWarning");
-      try {
-        new Intl.DateTimeFormat("en", { timeZone: timezone });
-      } catch {
-        throw new Error("timeZoneWarning");
+      const timezone = ($("cfgZone").value === "__custom__"
+        ? $("cfgCustomZone").value
+        : $("cfgZone").value).trim();
+      const offset = offsetMinutes(timezone);
+      if (
+        !timezone ||
+        /^local$/i.test(timezone) ||
+        Number.isNaN(offset) ||
+        (offset === null && /^[+-]/.test(timezone))
+      ) throw new Error("timeZoneWarning");
+      if (offset === null) {
+        try {
+          new Intl.DateTimeFormat("en", { timeZone: timezone });
+        } catch {
+          throw new Error("timeZoneWarning");
+        }
       }
       function readLabels() {
         const aliases = {};

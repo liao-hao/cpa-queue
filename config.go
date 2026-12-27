@@ -2,7 +2,9 @@ package main
 
 import (
 	"errors"
+	"fmt"
 	"regexp"
+	"strconv"
 	"strings"
 	"time"
 	_ "time/tzdata"
@@ -34,6 +36,7 @@ func parseConfig(raw []byte) (config, error) {
 }
 
 func (c config) location() (*time.Location, error) {
+	name := strings.TrimSpace(c.Timezone)
 	switch {
 	case c.PerAccount < 0 || c.PerAccount > 1000:
 		return nil, errors.New("max_account_concurrency must be 0..1000")
@@ -43,8 +46,8 @@ func (c config) location() (*time.Location, error) {
 		return nil, errors.New("max_queue must be 0..1000")
 	case c.Wait < 0 || c.Wait > 30*time.Second || c.Wait%time.Millisecond != 0:
 		return nil, errors.New("wait_timeout must be 0..30s in whole milliseconds")
-	case c.Timezone == "" || len(c.Timezone) > 80 || strings.EqualFold(c.Timezone, "local"):
-		return nil, errors.New("expected an IANA timezone")
+	case name == "" || len(name) > 80 || strings.EqualFold(name, "local"):
+		return nil, errors.New("expected an IANA timezone or UTC offset")
 	case len(c.Aliases) > 4096:
 		return nil, errors.New("too many caller aliases")
 	}
@@ -53,12 +56,34 @@ func (c config) location() (*time.Location, error) {
 			return nil, errors.New("each alias requires a 12-character lowercase hex ID and a short display name")
 		}
 	}
-	zone, err := time.LoadLocation(c.Timezone)
+	if parts := zoneOffset.FindStringSubmatch(name); parts != nil {
+		hours, _ := strconv.Atoi(parts[2])
+		minutes, _ := strconv.Atoi(parts[3])
+		offset := hours*60 + minutes
+		sign := parts[1]
+		if sign == "-" {
+			offset = -offset
+		}
+		if minutes > 59 || offset < -12*60 || offset > 14*60 {
+			return nil, errors.New("invalid timezone offset")
+		}
+		if offset == 0 {
+			sign = "+"
+		}
+		label := fmt.Sprintf("UTC%s%d", sign, hours)
+		if minutes != 0 {
+			label += fmt.Sprintf(":%02d", minutes)
+		}
+		return time.FixedZone(label, offset*60), nil
+	}
+	zone, err := time.LoadLocation(name)
 	if err != nil {
 		return nil, errors.New("unknown timezone")
 	}
 	return zone, nil
 }
+
+var zoneOffset = regexp.MustCompile(`(?i)^(?:UTC|GMT)?([+-])([0-9]{1,2})(?::([0-9]{2}))?$`)
 
 func hexOnly(value string) bool {
 	for _, r := range value {

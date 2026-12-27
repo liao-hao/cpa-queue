@@ -4,9 +4,11 @@
 
 **CLIProxyAPI（CPA）并发限制与请求排队插件**。Codex WebSocket 长连接只在一轮生成期间占用名额，空闲连接不占用。HTTP、SSE 与 WebSocket 请求共享同一个进程级上限。可按上游账号单独限流，在 CPAMP（CPA Manager Plus）查看每个账号的执行数、排队数与峰值，在线调整设置。
 
-**兼容性**　CPA Queue v0.3.5 已在 CLIProxyAPI **8.1.37** 上验证，需使用支持原生插件 ABI v2 的版本。
+**兼容性**　CPA Queue v0.3.6 已在 CLIProxyAPI **8.1.37** 上验证，需使用支持原生插件 ABI v2 的版本。
 
-**v0.3.5 恢复了 Mac Intel 支持**，修复了 CPA 加载插件失败、面板返回 404 的问题。macOS 请按 CPA 进程架构选包。Intel 版 CPA（含 Rosetta）使用 `darwin_amd64`，原生 Apple Silicon 版使用 `darwin_arm64`。
+**v0.3.6** 的统计时区可从常用时区选择、使用本机时区，或输入自定义值。
+
+**支持 Intel Mac**。macOS 请按 CPA 进程架构选包。Intel 版 CPA（含 Rosetta）使用 `darwin_amd64`，原生 Apple Silicon 版使用 `darwin_arm64`。
 
 ![CPA Queue 并发管理面板，使用模拟数据展示运行数、等待时间和并发曲线](docs/dashboard.png)
 
@@ -85,7 +87,7 @@ plugins:
 | `max_account_concurrency` | `0` | 0 关闭。1 到 1000 为每份上游凭据的并发上限 |
 | `max_queue` | `10` | 等待名额，0 到 1000 |
 | `wait_timeout` | `5s` | 等待上限，0 到 30 秒，支持 `500ms` 等整毫秒时长 |
-| `timezone` | `UTC` | 当天统计使用的 IANA 时区，不接受 `Local`，修改后重置当日统计 |
+| `timezone` | `UTC` | 当天统计所用时区。支持 IANA 名称（如 `Asia/Shanghai`）或固定偏移（如 `UTC+8`），偏移范围为 `-12:00` 至 `+14:00`。不接受 `Local`。修改后重置当日统计。 |
 | `caller_aliases` | 空 | 面板中 12 位调用方编号与显示名称的映射 |
 
 队列容量或等待上限设为 0 时，超出执行上限就立即拒绝。在线降低上限时，已放行的请求会继续完成，已排队的请求保留原截止时间。超大请求体仍可能占用 CPA 内存，建议从较短的队列开始观察。

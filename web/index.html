@@ -108,8 +108,28 @@
       <label><span data-i="accountLimit"></span><input id="cfgAccount" type="number" min="0" max="1000" required></label>
       <label><span data-i="capacity"></span><input id="cfgQueue" type="number" min="0" max="1000" required></label>
       <label><span data-i="timeout"></span><input id="cfgWait" type="number" min="0" max="30" step="0.001" required></label>
-      <label class="zone"><span data-i="zone"></span><input id="cfgZone" type="text" list="zones" maxlength="80" required spellcheck="false"></label>
-      <datalist id="zones"><option>UTC</option><option>Asia/Shanghai</option><option>Asia/Tokyo</option><option>America/Los_Angeles</option><option>Europe/London</option></datalist>
+      <div class="zone">
+        <div class="zone-head">
+          <label for="cfgZone" data-i="zone"></label>
+          <button type="button" id="useLocalZone" data-i="useLocalZone"></button>
+        </div>
+        <select id="cfgZone">
+          <option value="UTC" data-i="zone0"></option>
+          <option value="Asia/Shanghai" data-i="zone1"></option>
+          <option value="Asia/Hong_Kong" data-i="zone2"></option>
+          <option value="Asia/Taipei" data-i="zone3"></option>
+          <option value="Asia/Singapore" data-i="zone4"></option>
+          <option value="Asia/Tokyo" data-i="zone5"></option>
+          <option value="Asia/Seoul" data-i="zone6"></option>
+          <option value="America/Los_Angeles" data-i="zone7"></option>
+          <option value="America/New_York" data-i="zone8"></option>
+          <option value="Europe/London" data-i="zone9"></option>
+          <option value="Europe/Berlin" data-i="zone10"></option>
+          <option value="Australia/Sydney" data-i="zone11"></option>
+          <option value="__custom__" data-i="customZone"></option>
+        </select>
+        <input id="cfgCustomZone" type="text" maxlength="80" spellcheck="false" hidden>
+      </div>
     </div>
     <small data-i="limitsHint"></small>
     <details id="aliases"><summary data-i="aliases"></summary><p data-i="aliasHint"></p><div id="aliasRows"></div><small id="noCallers" data-i="noCallers" hidden></small></details>
