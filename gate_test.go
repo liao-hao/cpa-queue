@@ -274,3 +274,265 @@ func BenchmarkAdmit(b *testing.B) {
 		g.complete("one")
 	}
 }
+
+func assertGateClean(t *testing.T, g *gate) {
+	t.Helper()
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if len(g.active) != 0 || len(g.pending) != 0 || g.queue.Len() != 0 ||
+		len(g.deadlines) != 0 || len(g.byAccount) != 0 || len(g.ready) != 0 ||
+		len(g.counts) != 0 || len(g.hints) != 0 || len(g.hintLoads) != 0 {
+		t.Fatalf("leaked gate state: active=%d pending=%d queue=%d deadlines=%d byAccount=%d ready=%d counts=%d hints=%d hintLoads=%d",
+			len(g.active), len(g.pending), g.queue.Len(),
+			len(g.deadlines), len(g.byAccount), len(g.ready),
+			len(g.counts), len(g.hints), len(g.hintLoads))
+	}
+}
+
+func TestDrainCrossAccountFIFOAndRequeue(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := withAccountLimit(t, 2, 1, 10, 5*time.Second)
+		acctA, acctB, acctC := authKey("A"), authKey("B"), authKey("C")
+
+		// Fill both global slots: activeA holds A, activeUnbound is unpinned (number 2).
+		if !g.admit("activeA", "m", "", acctA) {
+			t.Fatal("admit activeA")
+		}
+		if !g.acquire("activeUnbound", "m", "") {
+			t.Fatal("acquire activeUnbound")
+		}
+
+		// Queue waiters in order: wB (3, B), wC (4, C), wA2 (5, A).
+		// Global slots are full so none can start yet.
+		wB := make(chan bool, 1)
+		go func() { wB <- g.admit("wB", "m", "", acctB) }()
+		synctest.Wait()
+
+		wC := make(chan bool, 1)
+		go func() { wC <- g.admit("wC", "m", "", acctC) }()
+		synctest.Wait()
+
+		wA2 := make(chan bool, 1)
+		go func() { wA2 <- g.admit("wA2", "m", "", acctA) }()
+		synctest.Wait()
+
+		// Requeue activeUnbound (number 2) onto saturated acctA via selectAccount.
+		// This frees a global slot (which admits wB, number 3) and places
+		// activeUnbound ahead of wA2 (number 5) in acctA's queue.
+		requeuedA := make(chan bool, 1)
+		go func() { requeuedA <- g.selectAccount("activeUnbound", acctA) }()
+		synctest.Wait()
+
+		if len(wB) == 0 || !<-wB {
+			t.Fatal("expected wB to take freed global slot in FIFO order")
+		}
+		if len(wC) != 0 || len(requeuedA) != 0 || len(wA2) != 0 {
+			t.Fatal("unexpected premature admission")
+		}
+
+		// Completing activeA frees both a global slot and acctA.
+		// requeuedA (number 2) must be admitted ahead of wC (number 4) and wA2 (number 5).
+		g.complete("activeA")
+		synctest.Wait()
+		if len(requeuedA) == 0 || !<-requeuedA {
+			t.Fatal("requeued older request was not admitted ahead of newer waiters")
+		}
+		if len(wC) != 0 || len(wA2) != 0 {
+			t.Fatal("extra waiter admitted while at global max")
+		}
+
+		// Completing wB frees a global slot; acctA is still full, so wC (number 4) starts.
+		g.complete("wB")
+		synctest.Wait()
+		if len(wC) == 0 || !<-wC {
+			t.Fatal("expected wC to start when acctA is full")
+		}
+
+		// Completing activeUnbound frees acctA and a global slot; wA2 starts.
+		g.complete("activeUnbound")
+		synctest.Wait()
+		if len(wA2) == 0 || !<-wA2 {
+			t.Fatal("expected wA2 to start")
+		}
+
+		g.complete("wC")
+		g.complete("wA2")
+		assertGateClean(t, g)
+	})
+}
+
+func TestDrainOutOfOrderDeadlinesAtCapacity(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := configured(t, 1, 5, 5*time.Second)
+		if !g.acquire("active", "m", "") {
+			t.Fatal("admit active")
+		}
+		wLong := enqueue(g, "long") // deadline +5s
+
+		g.reload([]byte("max_concurrency: 1\nmax_queue: 5\nwait_timeout: 200ms"))
+		wMed := enqueue(g, "med") // deadline +200ms
+
+		g.reload([]byte("max_concurrency: 1\nmax_queue: 5\nwait_timeout: 100ms"))
+		wShort1 := enqueue(g, "short1") // deadline +100ms
+		wShort2 := enqueue(g, "short2") // deadline +100ms (same deadline, higher number)
+
+		// Stop timers to force drain() to evict out-of-order deadlines at capacity.
+		g.mu.Lock()
+		for _, id := range []string{"med", "short1", "short2"} {
+			g.pending[id].Value.(*waiter).timer.Stop()
+		}
+		g.mu.Unlock()
+
+		time.Sleep(150 * time.Millisecond)
+		g.mu.Lock()
+		g.drain(time.Now())
+		g.mu.Unlock()
+		synctest.Wait()
+
+		if len(wShort1) != 1 || <-wShort1 || len(wShort2) != 1 || <-wShort2 {
+			t.Fatal("expected both short waiters to expire at capacity")
+		}
+		if len(wLong) != 0 || len(wMed) != 0 || g.queue.Len() != 2 {
+			t.Fatal("live waiters were evicted early")
+		}
+
+		time.Sleep(50 * time.Millisecond)
+		g.mu.Lock()
+		g.drain(time.Now())
+		g.mu.Unlock()
+		synctest.Wait()
+
+		if len(wMed) != 1 || <-wMed || len(wLong) != 0 || g.queue.Len() != 1 {
+			t.Fatal("expected med waiter to expire while long stays queued")
+		}
+
+		g.complete("active")
+		synctest.Wait()
+		if !<-wLong {
+			t.Fatal("expected long waiter to be admitted")
+		}
+		g.complete("long")
+		assertGateClean(t, g)
+	})
+}
+
+func TestHotReloadPerAccountRebuildsReady(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		g := withAccountLimit(t, 5, 1, 5, 5*time.Second)
+		acctA, acctB := authKey("A"), authKey("B")
+		if !g.admit("a1", "m", "", acctA) || !g.admit("b1", "m", "", acctB) {
+			t.Fatal("initial admit")
+		}
+		wA := make(chan bool, 1)
+		go func() { wA <- g.admit("a2", "m", "", acctA) }()
+		synctest.Wait()
+		wB := make(chan bool, 1)
+		go func() { wB <- g.admit("b2", "m", "", acctB) }()
+		synctest.Wait()
+
+		// Raise PerAccount to 2 with Max=3: only 1 global slot is free, so wA (earlier) starts.
+		g.reload([]byte("max_concurrency: 3\nmax_account_concurrency: 2\nmax_queue: 5\nwait_timeout: 5s"))
+		synctest.Wait()
+		if len(wA) == 0 || !<-wA || len(wB) != 0 {
+			t.Fatal("expected wA to be admitted first on PerAccount increase")
+		}
+
+		// Disable PerAccount and raise Max: wB starts.
+		g.reload([]byte("max_concurrency: 4\nmax_account_concurrency: 0\nmax_queue: 5\nwait_timeout: 5s"))
+		synctest.Wait()
+		if len(wB) == 0 || !<-wB {
+			t.Fatal("expected wB to be admitted when PerAccount disabled")
+		}
+
+		for _, id := range []string{"a1", "b1", "a2", "b2"} {
+			g.complete(id)
+		}
+		assertGateClean(t, g)
+	})
+}
+
+func setupQueuedWaiters(b *testing.B, queued int, maxConc, perAcct, maxQueue int) (*gate, func()) {
+	b.Helper()
+	g := newGate()
+	if err := g.configure(config{
+		Max:        maxConc,
+		PerAccount: perAcct,
+		Queue:      maxQueue,
+		Wait:       30 * time.Second,
+		Timezone:   "UTC",
+	}); err != nil {
+		b.Fatal(err)
+	}
+	acctA := authKey("saturated-A")
+	for i := 0; i < perAcct; i++ {
+		if !g.admit(fmt.Sprintf("hold-%d", i), "m", "", acctA) {
+			b.Fatal("setup active")
+		}
+	}
+	var wg sync.WaitGroup
+	ready := make(chan struct{}, queued)
+	for i := 0; i < queued; i++ {
+		id := fmt.Sprintf("wait-%d", i)
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			ready <- struct{}{}
+			g.admit(id, "m", "", acctA)
+		}()
+	}
+	for i := 0; i < queued; i++ {
+		<-ready
+	}
+	for {
+		g.mu.Lock()
+		n := g.queue.Len()
+		g.mu.Unlock()
+		if n == queued {
+			break
+		}
+		time.Sleep(time.Millisecond)
+	}
+	cleanup := func() {
+		for i := 0; i < queued; i++ {
+			g.complete(fmt.Sprintf("wait-%d", i))
+		}
+		wg.Wait()
+		for i := 0; i < perAcct; i++ {
+			g.complete(fmt.Sprintf("hold-%d", i))
+		}
+	}
+	return g, cleanup
+}
+
+func BenchmarkDrainUnrelatedAccountCycle(b *testing.B) {
+	acctB := authKey("unrelated-B")
+	for _, queued := range []int{10, 100, 500, 1000} {
+		b.Run(fmt.Sprintf("waiters=%d", queued), func(b *testing.B) {
+			g, cleanup := setupQueuedWaiters(b, queued, 10, 1, queued)
+			defer cleanup()
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				g.admit("fast", "m", "", acctB)
+				g.complete("fast")
+			}
+			b.StopTimer()
+		})
+	}
+}
+
+func BenchmarkDrainOverflowAdmit(b *testing.B) {
+	acctA := authKey("saturated-A")
+	for _, queued := range []int{10, 100, 500, 1000} {
+		b.Run(fmt.Sprintf("waiters=%d", queued), func(b *testing.B) {
+			g, cleanup := setupQueuedWaiters(b, queued, 1, 1, queued)
+			defer cleanup()
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				g.admit("overflow", "m", "", acctA)
+			}
+			b.StopTimer()
+		})
+	}
+}

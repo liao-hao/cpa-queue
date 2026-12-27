@@ -1,6 +1,7 @@
 package main
 
 import (
+	"crypto/sha256"
 	"encoding/json"
 	"fmt"
 	"slices"
@@ -396,4 +397,112 @@ func TestAccountPrivacyAndHistoryBound(t *testing.T) {
 			t.Fatal("unbounded history")
 		}
 	})
+}
+
+func TestAuthKeyStackAndHeapFallback(t *testing.T) {
+	if authKey("") != noAccount {
+		t.Fatal("empty id should return noAccount")
+	}
+	for _, id := range []string{
+		"A",
+		"short-account-id@example.invalid",
+		strings.Repeat("x", 128-len(authKeyPrefix)),
+		strings.Repeat("y", 128-len(authKeyPrefix)+1),
+		strings.Repeat("z", 512),
+	} {
+		want := sha256.Sum256([]byte(authKeyPrefix + id))
+		if got := authKey(id); got != want {
+			t.Fatalf("authKey mismatch for len=%d", len(id))
+		}
+	}
+}
+
+func TestAdviseConcurrentConfigureAndNoLeaks(t *testing.T) {
+	g := withAccountLimit(t, 10, 2, 20, time.Second)
+	candidates := make([]pluginapi.SchedulerAuthCandidate, 20)
+	for i := range candidates {
+		candidates[i] = pluginapi.SchedulerAuthCandidate{
+			ID:       fmt.Sprintf("acct-%02d", i),
+			Provider: "codex",
+			Priority: 10 - i/4,
+		}
+	}
+	var wg sync.WaitGroup
+	for i := 0; i < 64; i++ {
+		id := fmt.Sprintf("req-%d", i)
+		acct := candidates[i%len(candidates)].ID
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if !g.acquire(id, "m", "") {
+				return
+			}
+			defer g.complete(id)
+			g.advise(candidates)
+			g.selectAccount(id, authKey(acct))
+		}()
+	}
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		for _, per := range []int{0, 2, 10, 3, 2} {
+			_ = g.configure(config{Max: 10, PerAccount: per, Queue: 20, Wait: time.Second, Timezone: "UTC"})
+		}
+	}()
+	wg.Wait()
+	assertGateClean(t, g)
+}
+
+func BenchmarkAdvise(b *testing.B) {
+	cases := []struct {
+		name       string
+		candidates int
+		hints      int
+	}{
+		{"small_4c_10h", 4, 10},
+		{"large_100c_1000h", 100, 1000},
+	}
+	for _, tc := range cases {
+		b.Run(tc.name, func(b *testing.B) {
+			g := newGate()
+			if err := g.configure(config{Max: 1000, PerAccount: 2, Queue: 100, Wait: time.Second, Timezone: "UTC"}); err != nil {
+				b.Fatal(err)
+			}
+			candidates := make([]pluginapi.SchedulerAuthCandidate, tc.candidates)
+			for i := range candidates {
+				candidates[i] = pluginapi.SchedulerAuthCandidate{
+					ID:       fmt.Sprintf("codex-account-%03d@example.invalid", i),
+					Provider: "codex",
+					Priority: 10 - (i / 2),
+				}
+			}
+			// Saturate the top-tier candidate so advise actively picks a secondary.
+			if !g.admit("hold-0", "m", "", authKey(candidates[0].ID)) ||
+				!g.admit("hold-1", "m", "", authKey(candidates[0].ID)) {
+				b.Fatal("setup active")
+			}
+			activeCount := min(tc.hints, 998)
+			for i := 0; i < activeCount; i++ {
+				if !g.acquire(fmt.Sprintf("active-%d", i), "m", "") {
+					b.Fatal("setup active")
+				}
+			}
+			now := time.Now()
+			g.mu.Lock()
+			g.hints = make([]bindingHint, tc.hints)
+			for i := 0; i < tc.hints; i++ {
+				g.hints[i] = bindingHint{
+					key:   authKey(candidates[i%tc.candidates].ID),
+					until: now.Add(time.Minute),
+				}
+			}
+			g.mu.Unlock()
+			b.ReportAllocs()
+			b.ResetTimer()
+			for b.Loop() {
+				_ = g.advise(candidates)
+			}
+			b.StopTimer()
+		})
+	}
 }

@@ -14,11 +14,23 @@ type accountID [sha256.Size]byte
 
 var noAccount accountID
 
+const authKeyPrefix = "cpa-queue:account:v1\x00"
+
 func authKey(id string) accountID {
 	if id == "" {
 		return noAccount
 	}
-	return sha256.Sum256([]byte("cpa-queue:account:v1\x00" + id))
+	var buf [128]byte
+	n := len(authKeyPrefix) + len(id)
+	if n <= len(buf) {
+		copy(buf[:], authKeyPrefix)
+		copy(buf[len(authKeyPrefix):], id)
+		return sha256.Sum256(buf[:n])
+	}
+	b := make([]byte, n)
+	copy(b, authKeyPrefix)
+	copy(b[len(authKeyPrefix):], id)
+	return sha256.Sum256(b)
 }
 
 func (a accountID) code() string {
@@ -31,6 +43,7 @@ func (a accountID) code() string {
 func (g *gate) use(a accountID) {
 	g.counts[a]++
 	g.history.peakFor(a, g.counts[a])
+	g.syncAccountReady(a)
 }
 
 func (g *gate) release(a accountID) {
@@ -42,6 +55,7 @@ func (g *gate) release(a accountID) {
 	} else {
 		g.counts[a]--
 	}
+	g.syncAccountReady(a)
 }
 
 // selectAccount is the authoritative check on every upstream attempt.
@@ -114,44 +128,61 @@ func (g *gate) consumeHint(a accountID) {
 
 func (g *gate) advise(candidates []pluginapi.SchedulerAuthCandidate) pluginapi.SchedulerPickResponse {
 	var pass pluginapi.SchedulerPickResponse
+	if !g.advisorEnabled.Load() || len(candidates) < 2 {
+		return pass
+	}
+	var keysBuf [16]accountID
+	var keys []accountID
+	if len(candidates) <= len(keysBuf) {
+		keys = keysBuf[:len(candidates)]
+	} else {
+		keys = make([]accountID, len(candidates))
+	}
+	for i := range candidates {
+		c := &candidates[i]
+		if c.Provider != "codex" || c.ID == "" {
+			return pass
+		}
+		keys[i] = authKey(c.ID)
+	}
+
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	// A retry can replace a binding while still holding the old credential.
 	active := len(g.active)
 	if active == 0 {
 		g.hints = nil
+		clear(g.hintLoads)
 		return pass
 	}
 	cap := g.cfg.PerAccount
-	if len(candidates) < 2 || cap == 0 || cap >= g.cfg.Max {
+	if cap == 0 || cap >= g.cfg.Max {
 		return pass
 	}
 
 	now := time.Now()
-	loads := make(map[accountID]int, len(g.hints))
+	clear(g.hintLoads)
 	for _, h := range g.hints {
 		if now.Before(h.until) {
-			loads[h.key]++
+			g.hintLoads[h.key]++
 		}
 	}
 
 	// CPA's fallback sees the original top tier, including locally full
 	// credentials. Preserve its weights only while that tier has no full peer.
 	top := candidates[0].Priority
-	var choices []int
+	var choicesBuf [16]int
+	choices := choicesBuf[:0]
 	bestPriority, bestLoad, freeAtBest := 0, cap, 0
 	topFull := false
 	for i := range candidates {
 		c := &candidates[i]
-		if c.Provider != "codex" || c.ID == "" {
-			return pass
-		}
 		if c.Priority > top {
 			top = c.Priority
 			topFull = false
 		}
-		a := authKey(c.ID)
-		load := g.counts[a] + loads[a]
+		a := keys[i]
+		load := g.counts[a] + g.hintLoads[a]
 		if load >= cap {
 			if c.Priority == top {
 				topFull = true
@@ -176,8 +207,9 @@ func (g *gate) advise(candidates []pluginapi.SchedulerAuthCandidate) pluginapi.S
 		return pass
 	}
 	// Rotate equal loads using the admission sequence, without extra state.
-	best := &candidates[choices[g.sequence%uint64(len(choices))]]
-	chosen := authKey(best.ID)
+	choiceIdx := choices[g.sequence%uint64(len(choices))]
+	best := &candidates[choiceIdx]
+	chosen := keys[choiceIdx]
 	// Only evict older hints when committing a new one.
 	pending := g.hints[:0]
 	for _, h := range g.hints {

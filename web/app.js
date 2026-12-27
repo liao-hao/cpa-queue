@@ -530,6 +530,7 @@
     $("accountRows").replaceChildren();
     directory.clear();
     callers.clear();
+    callerHashes.clear();
     nextCallerRefresh = 0;
     duplicates.clear();
     nextDirectoryRefresh = 0;
@@ -776,7 +777,8 @@
       nextDirectoryRefresh = performance.now() + 30000;
     }
   }
-  const callers = new Map();
+  const callers = new Map(),
+    callerHashes = new Map();
   let nextCallerRefresh = 0;
   function maskedKey(value) {
     const chars = Array.from(value);
@@ -809,22 +811,63 @@
           .map((k) => k.trim()),
       ),
     ];
-    for (const item of items) {
-      const label = typeof item?.alias === "string" ? item.alias.trim() : "";
-      if (!label || unsafeLabel(label) || typeof item.apiKeyHash !== "string")
-        continue;
-      if (values.some((value) => label.includes(value))) continue;
-      names.set(item.apiKeyHash.toLowerCase(), label);
+    const valueSet = new Set(values);
+    for (const cachedKey of callerHashes.keys()) {
+      if (!valueSet.has(cachedKey)) callerHashes.delete(cachedKey);
     }
+    if (items.length) {
+      const byLength = new Map();
+      for (const value of values) {
+        let bucket = byLength.get(value.length);
+        if (!bucket) {
+          bucket = new Set();
+          byLength.set(value.length, bucket);
+        }
+        bucket.add(value);
+      }
+      const lengths = [...byLength.keys()].sort((a, b) => a - b);
+      const containsKey = (label) => {
+        const labelLen = label.length;
+        for (let i = 0; i < lengths.length; i++) {
+          const len = lengths[i];
+          if (len > labelLen) break;
+          const bucket = byLength.get(len);
+          for (let pos = 0; pos <= labelLen - len; pos++) {
+            if (bucket.has(label.slice(pos, pos + len))) return true;
+          }
+        }
+        return false;
+      };
+      for (const item of items) {
+        const label = typeof item?.alias === "string" ? item.alias.trim() : "";
+        if (!label || unsafeLabel(label) || typeof item.apiKeyHash !== "string")
+          continue;
+        if (containsKey(label)) continue;
+        names.set(item.apiKeyHash.toLowerCase(), label);
+      }
+    }
+    const needRawHash = names.size > 0;
     for (const value of values) {
-      const id = callerID(value);
+      let entry = callerHashes.get(value);
+      if (!entry) {
+        entry = {
+          id: callerID(value),
+          mask: maskedKey(value),
+          rawHash: "",
+        };
+        callerHashes.set(value, entry);
+      }
+      if (needRawHash && !entry.rawHash) {
+        entry.rawHash = sha256RawTextHex(value);
+      }
+      const id = entry.id;
       result.set(
         id,
         result.has(id)
           ? null
           : {
-              mask: maskedKey(value),
-              name: names.size ? names.get(sha256RawTextHex(value)) : "",
+              mask: entry.mask,
+              name: needRawHash ? names.get(entry.rawHash) : "",
             },
       );
     }
@@ -848,6 +891,7 @@
     } catch {
       if (current !== session) return;
       callers.clear();
+      callerHashes.clear();
       nextCallerRefresh = performance.now() + 30000;
     }
     if ($("editor").open && editing) populateCallers();

@@ -199,16 +199,31 @@ async def linked_dashboard(browser, html):
     await watch_storage(page, errors)
     token = secrets.token_hex(16)
     stats = snapshot()
-    keys = ["sk-ab" + secrets.token_hex(10) + "8f2a", secrets.token_hex(18), "tiny"]
+    keys = [
+        "sk-ab" + secrets.token_hex(10) + "8f2a",
+        secrets.token_hex(18),
+        "tiny",
+        "k" + secrets.token_hex(6),
+        "m" + secrets.token_hex(6),
+    ]
     aliases = [
-        {"apiKeyHash": hashlib.sha256(value.encode()).hexdigest(), "alias": label}
-        for value, label in zip(keys, ["Studio", "Automatic", "tiny"])
+        {"apiKeyHash": hashlib.sha256(keys[0].encode()).hexdigest(), "alias": "Studio"},
+        {"apiKeyHash": hashlib.sha256(keys[1].encode()).hexdigest(), "alias": "Automatic"},
+        {"apiKeyHash": hashlib.sha256(keys[2].encode()).hexdigest(), "alias": "tiny"},
+        {
+            "apiKeyHash": hashlib.sha256(keys[3].encode()).hexdigest(),
+            "alias": "prefix-" + keys[3] + "-suffix",
+        },
+        {
+            "apiKeyHash": hashlib.sha256(keys[4].encode()).hexdigest(),
+            "alias": "cross-" + keys[2] + "-leak",
+        },
     ]
     for idx, value in enumerate(keys):
         caller = hashlib.sha256(b"cli-proxy-api:caller-scope:v1\0" + value.encode())
         stats["active"][idx].update(caller=caller.hexdigest()[:12], label="")
     stats["active"][1]["label"] = "Manual"
-    stats["active"][3]["label"] = ""
+    stats["active"][5]["label"] = ""
 
     config = {
         "max_concurrency": 10,
@@ -328,11 +343,13 @@ async def linked_dashboard(browser, html):
     await first.filter(has_text="Studio").wait_for()
     assert requests[:3] == [CONFIG, STATUS, DIRECTORY]
     assert requests.count(KEYS) == requests.count(ALIASES) == 1
-    assert (await frame.locator("#items .caller").all_text_contents())[:4] == [
+    assert (await frame.locator("#items .caller").all_text_contents())[:6] == [
         "Studio",
         "Manual",
         "••••",
-        stats["active"][3]["caller"],
+        keys[3][0] + "••••" + keys[3][-2:],
+        keys[4][0] + "••••" + keys[4][-2:],
+        stats["active"][5]["caller"],
     ]
     await first.click()
     await frame.locator("#save:enabled").wait_for()
