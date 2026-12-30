@@ -465,6 +465,7 @@ async def linked_dashboard(browser, html):
     await open_queue("cpamp")
     await locked()
     assert not await frame.locator("#key").is_visible()
+    assert not await frame.locator("#reconnect").is_visible()
     assert await frame.locator("body").evaluate("() => window.authReads") == 0
     assert not requests
 
@@ -523,10 +524,24 @@ async def linked_dashboard(browser, html):
     assert not requests
     await frame.locator("#signout").click()
     await locked()
-    await open_queue("cpamp")
+    await frame.locator("#reconnect").click()
     await frame.locator("#maskEmail").wait_for()
+    assert await frame.locator("body").evaluate("() => window.authReads") == 0
+
+    # A request can lose its host session after the initial context check.
+    await frame.locator("#refresh").click()
+    await page.evaluate(
+        """() => {
+          __CPAMP_PLUGIN_HOST__.request = async () => {
+            throw Object.assign(new Error('Host session ended'), {code:'request_aborted'})
+          }
+        }"""
+    )
+    await frame.locator("#refresh").click()
+    await locked()
+    assert "session ended" in await frame.locator("#authError").inner_text()
     await page.evaluate("__CPAMP_PLUGIN_HOST__.getBridgeContext = () => null")
-    await frame.locator("#settings").click()
+    await frame.locator("#reconnect").click()
     await locked()
     assert "session ended" in await frame.locator("#authError").inner_text()
     await page.evaluate("delete window.__CPAMP_PLUGIN_HOST__")
@@ -799,6 +814,16 @@ async def test():
         await page.click("#maskEmail")
         assert "studio@example.com" in await page.locator("#items").inner_text()
         assert len(directories) == 1
+        # Saving the default UTC offset under a different name resets today's stats.
+        config["timezone"] = state["timezone"] = "UTC"
+        await page.click("#settings")
+        await page.locator("#save:enabled").wait_for()
+        assert await zone.input_value() == "UTC+0"
+        assert await zone.locator("option").count() == 27
+        await zone.select_option("UTC+0")
+        await page.click("#save")
+        await page.locator("#editor").wait_for(state="hidden")
+        assert config["timezone"] == "UTC"
         await page.click("#settings")
         await page.locator("#save:enabled").wait_for()
         config["max_queue"] = 1

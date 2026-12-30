@@ -42,6 +42,8 @@
     privacy: "队列面板仅在内存中使用密钥，锁定或离开时清除。",
     plusHelp: "请输入登录当前 CPAMP 的管理员密钥。",
     hostHelp: "请在 CPAMP 登录后，从「并发队列」菜单重新打开。",
+    reconnect: "重新连接",
+    reconnectHelp: "使用当前 CPAMP 登录恢复队列面板。",
     hostAliases: "留空时显示调用方编号。备注只对队列生效，请勿填写密钥。",
     cpaHelp: "使用当前 CPA 实例的管理密钥。请求只发往当前站点。",
     plain: "请使用 HTTPS 打开 CPA 管理页面。",
@@ -162,6 +164,8 @@
     privacy: "The key stays in page memory until you leave or lock.",
     plusHelp: "Enter the admin key you use to sign in to this CPAMP instance.",
     hostHelp: "Sign in to CPAMP and reopen Queue from the menu.",
+    reconnect: "Reconnect",
+    reconnectHelp: "Use your current CPAMP session to reopen Queue.",
     hostAliases:
       "Leave blank to show the caller ID. Labels apply only to this queue. Never enter keys.",
     cpaHelp:
@@ -348,10 +352,12 @@
     set("aliasHint", t(viaHost ? "hostAliases" : "aliasHint"));
     for (const id of ["keyLabel", "key", "enter", "privacy"])
       show(id, !viaHost);
+    const reconnect = viaHost && Boolean(pluginHost());
+    show("reconnect", reconnect);
     set("keyLabel", t(plus ? "plusKey" : "key"));
     let help = t(secure ? "cpaHelp" : "plain");
     if (!detected) help = t("loading");
-    else if (viaHost) help = t("hostHelp");
+    else if (viaHost) help = t(reconnect ? "reconnectHelp" : "hostHelp");
     else if (plus) help = t("plusHelp") + (secure ? "" : " " + t("private"));
     set("authHelp", help);
     $("key").disabled = $("enter").disabled = !canEnterKey();
@@ -435,6 +441,7 @@
     detected = plus = viaHost = false;
     show("signin", false);
     show("connecting", true);
+    message("authError", "");
     const host = pluginHost();
     const service = host ? "cpamp" : await serviceName();
     if (generation !== session) return;
@@ -459,7 +466,22 @@
       throw new Error("badKey");
     const target =
       path === configPath ? { target: "config" } : { target: "route", path };
-    return host.request(window, { ...target, timeoutMs: 10000, ...options });
+    try {
+      return await host.request(window, {
+        ...target,
+        timeoutMs: 10000,
+        ...options,
+      });
+    } catch (e) {
+      // CPAMP aborts outstanding requests when the host session changes.
+      // A pause or timeout initiated by this page leaves the session intact.
+      if (
+        e.code === "unauthorized_caller" ||
+        (e.code === "request_aborted" && !options.signal?.aborted)
+      )
+        throw new Error("badKey");
+      throw e;
+    }
   }
   function directRequest(path, options) {
     return fetch(path, {
@@ -579,6 +601,7 @@
     labels();
   }
   $("signout").onclick = () => lock();
+  $("reconnect").onclick = identify;
   window.addEventListener("pagehide", () => lock());
   window.addEventListener("pageshow", (event) => {
     if (event.persisted) identify();
@@ -1332,12 +1355,18 @@
     const label = offsetLabel(hour * 60);
     zoneSelect.add(new Option(label, label));
   }
-  function selectZone(zone) {
-    // Keep an existing IANA zone or a fractional device offset verbatim.
+  function zoneChoice(zone) {
+    if (zone === "UTC") return "UTC+0";
+    const minutes = offsetMinutes(zone);
+    return Number.isFinite(minutes) ? offsetLabel(minutes) : zone;
+  }
+  function selectZone(value) {
+    const zone = zoneChoice(value);
+    // Display an existing IANA zone or fractional offset outside the preset list.
     zoneSelect.querySelector("option[hidden]")?.remove();
     zoneSelect.value = zone;
     if (!zoneSelect.value) {
-      const option = new Option(zone === "UTC" ? "UTC+0" : zone, zone);
+      const option = new Option(zone, zone);
       option.hidden = true;
       zoneSelect.add(option);
       zoneSelect.value = zone;
@@ -1377,6 +1406,7 @@
       selectZone(live.timezone);
       editing = {
         stamp: configStamp(cfg),
+        timezone: live.timezone,
         aliases: cfg.caller_aliases || {},
         rows: new Map(),
       };
@@ -1414,7 +1444,11 @@
         accountLimit = Number($("cfgAccount").value),
         queue = Number($("cfgQueue").value),
         wait = Math.round(Number($("cfgWait").value) * 1000);
-      const timezone = zoneSelect.value;
+      // Changing the stored spelling alone would reset the daily counters.
+      const timezone =
+        zoneSelect.value === zoneChoice(editing.timezone)
+          ? editing.timezone
+          : zoneSelect.value;
       function readLabels() {
         const aliases = {};
         for (const [id, row] of editing.rows) {
