@@ -22,7 +22,7 @@ python3 tests/browser.py
 
 Set `CHROME_CHANNEL=chrome` to use installed Chrome (the default) or install Chromium with `python3 -m playwright install chromium` and set `CHROME_CHANNEL=` to use that build. Set `SCREENSHOTS=docs` to regenerate the screenshots from synthetic fixtures.
 
-The integration test covers two different priorities, sticky WebSocket reconnects, spare capacity, configuration changes and the account list. The browser suite uses synthetic CPAMP 1.14.14 and CPAMC 1.29.9 records to test read-only sign-in, origin and transport checks, logout, manual fallback and dashboard controls. Only the tab’s email masking preference may be stored by the dashboard.
+The integration test covers two different priorities, sticky WebSocket reconnects, spare capacity, configuration changes and the account list. The browser suite uses a simulated CPAMP 2.0.0 Host Bridge and synthetic CPAMP 1.14.14 and CPAMC 1.29.9 records to test read-only sign-in, origin and transport checks, logout, manual fallback and dashboard controls. Only the tab’s email masking preference may be stored by the dashboard.
 
 Use `gofmt` for Go. Keep the UI self-contained, use the authenticated management route for live data, and never expose secrets on public resources. Include tests for changes to queue lifetimes, admission, cancellation or settings.
 

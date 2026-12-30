@@ -46,7 +46,7 @@
       <input id="key" type="password" autocomplete="off" spellcheck="false" required maxlength="4096">
       <div id="authError" class="error" role="alert" hidden></div>
       <button class="primary" id="enter" type="submit" disabled><span data-i="enter"></span><svg class="ico"><use href="#arrow"/></svg></button>
-      <small data-i="privacy"></small>
+      <small id="privacy" data-i="privacy"></small>
     </form>
   </section>
   <div id="dashboard" hidden>
@@ -113,26 +113,11 @@
           <label for="cfgZone" data-i="zone"></label>
           <button type="button" id="useLocalZone" data-i="useLocalZone"></button>
         </div>
-        <select id="cfgZone">
-          <option value="UTC" data-i="zone0"></option>
-          <option value="Asia/Shanghai" data-i="zone1"></option>
-          <option value="Asia/Hong_Kong" data-i="zone2"></option>
-          <option value="Asia/Taipei" data-i="zone3"></option>
-          <option value="Asia/Singapore" data-i="zone4"></option>
-          <option value="Asia/Tokyo" data-i="zone5"></option>
-          <option value="Asia/Seoul" data-i="zone6"></option>
-          <option value="America/Los_Angeles" data-i="zone7"></option>
-          <option value="America/New_York" data-i="zone8"></option>
-          <option value="Europe/London" data-i="zone9"></option>
-          <option value="Europe/Berlin" data-i="zone10"></option>
-          <option value="Australia/Sydney" data-i="zone11"></option>
-          <option value="__custom__" data-i="customZone"></option>
-        </select>
-        <input id="cfgCustomZone" type="text" maxlength="80" spellcheck="false" hidden>
+        <select id="cfgZone" required></select>
       </div>
     </div>
     <small data-i="limitsHint"></small>
-    <details id="aliases"><summary data-i="aliases"></summary><p data-i="aliasHint"></p><div id="aliasRows"></div><small id="noCallers" data-i="noCallers" hidden></small></details>
+    <details id="aliases"><summary data-i="aliases"></summary><p id="aliasHint"></p><div id="aliasRows"></div><small id="noCallers" data-i="noCallers" hidden></small></details>
     <div id="formError" role="alert" class="error" hidden></div>
     <div class="actions"><button type="button" data-i="discard" id="discard"></button><button type="submit" class="primary" id="save" data-i="save"></button></div>
   </form>

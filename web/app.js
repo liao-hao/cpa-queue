@@ -41,6 +41,8 @@
     enter: "进入面板",
     privacy: "队列面板仅在内存中使用密钥，锁定或离开时清除。",
     plusHelp: "请输入登录当前 CPAMP 的管理员密钥。",
+    hostHelp: "请在 CPAMP 登录后，从「并发队列」菜单重新打开。",
+    hostAliases: "留空时显示调用方编号。备注只对队列生效，请勿填写密钥。",
     cpaHelp: "使用当前 CPA 实例的管理密钥。请求只发往当前站点。",
     plain: "请使用 HTTPS 打开 CPA 管理页面。",
     private: "当前连接使用 HTTP，请只在受信任的私有网络中使用。",
@@ -95,20 +97,6 @@
     interval: "每 2 秒刷新",
     zone: "统计时区",
     useLocalZone: "使用本机时区",
-    customZone: "自定义时区…",
-    zonePlaceholder: "Asia/Shanghai 或 UTC+8",
-    zone0: "UTC+0 · 协调世界时 (UTC)",
-    zone1: "UTC+8 · 北京 / 上海 (Asia/Shanghai)",
-    zone2: "UTC+8 · 香港 (Asia/Hong_Kong)",
-    zone3: "UTC+8 · 台北 (Asia/Taipei)",
-    zone4: "UTC+8 · 新加坡 (Asia/Singapore)",
-    zone5: "UTC+9 · 东京 (Asia/Tokyo)",
-    zone6: "UTC+9 · 首尔 (Asia/Seoul)",
-    zone7: "UTC-8/-7 · 洛杉矶 (America/Los_Angeles)",
-    zone8: "UTC-5/-4 · 纽约 (America/New_York)",
-    zone9: "UTC+0/+1 · 伦敦 (Europe/London)",
-    zone10: "UTC+1/+2 · 柏林 (Europe/Berlin)",
-    zone11: "UTC+10/+11 · 悉尼 (Australia/Sydney)",
     scope:
       "HTTP 和 WebSocket 共享名额。每份上游凭据单独计数，单账号上限填 0 可关闭。调低上限不打断正在执行的请求。",
 
@@ -142,7 +130,6 @@
     queueHint: "排队峰值",
     useCode: "编辑调用方备注",
     scopeShort: "单进程",
-    timeZoneWarning: "时区无效",
   };
   const en = {
     accounts: "Upstream accounts",
@@ -174,6 +161,9 @@
     enter: "Open dashboard",
     privacy: "The key stays in page memory until you leave or lock.",
     plusHelp: "Enter the admin key you use to sign in to this CPAMP instance.",
+    hostHelp: "Sign in to CPAMP and reopen Queue from the menu.",
+    hostAliases:
+      "Leave blank to show the caller ID. Labels apply only to this queue. Never enter keys.",
     cpaHelp:
       "Use this CPA instance’s management key. Requests stay on this origin.",
     plain: "Open CPA over HTTPS to continue.",
@@ -229,20 +219,6 @@
     interval: "2s refresh",
     zone: "Stats time zone",
     useLocalZone: "Use device time zone",
-    customZone: "Custom time zone…",
-    zonePlaceholder: "Asia/Shanghai or UTC+8",
-    zone0: "UTC+0 · Coordinated Universal Time (UTC)",
-    zone1: "UTC+8 · Beijing / Shanghai (Asia/Shanghai)",
-    zone2: "UTC+8 · Hong Kong (Asia/Hong_Kong)",
-    zone3: "UTC+8 · Taipei (Asia/Taipei)",
-    zone4: "UTC+8 · Singapore (Asia/Singapore)",
-    zone5: "UTC+9 · Tokyo (Asia/Tokyo)",
-    zone6: "UTC+9 · Seoul (Asia/Seoul)",
-    zone7: "UTC-8/-7 · Los Angeles (America/Los_Angeles)",
-    zone8: "UTC-5/-4 · New York (America/New_York)",
-    zone9: "UTC+0/+1 · London (Europe/London)",
-    zone10: "UTC+1/+2 · Berlin (Europe/Berlin)",
-    zone11: "UTC+10/+11 · Sydney (Australia/Sydney)",
     scope:
       "HTTP and WebSocket share capacity. Each upstream credential counts separately. Use 0 to disable its limit. Lowering a limit leaves running requests alone.",
 
@@ -277,13 +253,13 @@
     queueHint: "Queue peak",
     useCode: "Edit caller label",
     scopeShort: "Per process",
-    timeZoneWarning: "Unknown time zone",
   };
   let lang = navigator.language.toLowerCase().startsWith("zh") ? "zh" : "en";
   const t = (key, ...args) =>
     (lang === "zh" ? zh : en)[key].replace(/\{(\d+)\}/g, (_, n) => args[n]);
   let key = "",
     panelSession = false,
+    viaHost = false,
     accountsExpanded = false,
     plus = false,
     detected = false,
@@ -307,12 +283,16 @@
     aliasesPath = "/v0/management/api-key-aliases",
     configPath = "/v0/management/plugins/cpa-queue/config";
   const secure = location.protocol === "https:";
+  const signedIn = () => panelSession || Boolean(key);
+  const canEnterKey = () => detected && !viaHost && (secure || plus);
   const title = (el, label) => {
     el.title = label;
     el.setAttribute("aria-label", label);
   };
   function offsetMinutes(zone) {
-    const match = /^(?:UTC|GMT)?([+-])([0-9]{1,2})(?::([0-9]{2}))?$/i.exec(zone);
+    const match = /^(?:UTC|GMT)?([+-])([0-9]{1,2})(?::([0-9]{2}))?$/i.exec(
+      zone,
+    );
     if (!match) return null;
     const minutes = Number(match[3] || 0);
     const sign = match[1] === "-" ? -1 : 1;
@@ -362,21 +342,19 @@
     document
       .querySelectorAll("[data-tip]")
       .forEach((e) => title(e, t(e.dataset.tip)));
-    $("cfgCustomZone").placeholder = t("zonePlaceholder");
-    $("cfgCustomZone").setAttribute("aria-label", t("customZone"));
     title($("settings"), t("settings"));
     set("locale", lang === "zh" ? "EN" : "中文");
     title($("locale"), lang === "zh" ? "English" : "简体中文");
+    set("aliasHint", t(viaHost ? "hostAliases" : "aliasHint"));
+    for (const id of ["keyLabel", "key", "enter", "privacy"])
+      show(id, !viaHost);
     set("keyLabel", t(plus ? "plusKey" : "key"));
-    set(
-      "authHelp",
-      !detected
-        ? t("loading")
-        : plus
-          ? t("plusHelp") + (secure ? "" : " " + t("private"))
-          : t(secure ? "cpaHelp" : "plain"),
-    );
-    $("key").disabled = $("enter").disabled = !detected || (!secure && !plus);
+    let help = t(secure ? "cpaHelp" : "plain");
+    if (!detected) help = t("loading");
+    else if (viaHost) help = t("hostHelp");
+    else if (plus) help = t("plusHelp") + (secure ? "" : " " + t("private"));
+    set("authHelp", help);
+    $("key").disabled = $("enter").disabled = !canEnterKey();
     if (state) render();
   }
   $("locale").onclick = () => {
@@ -435,12 +413,13 @@
       return "";
     }
   }
-  async function identify() {
-    const generation = session;
-    detected = plus = false;
-    show("signin", false);
-    show("connecting", true);
-    let manager = false;
+  function pluginHost() {
+    try {
+      const host = window.parent.__CPAMP_PLUGIN_HOST__;
+      if (window.parent !== window && host?.version === 1) return host;
+    } catch {} // Cross-origin parent.
+  }
+  async function serviceName() {
     try {
       const r = await fetch("/health", {
         cache: "no-store",
@@ -448,15 +427,24 @@
         redirect: "error",
         signal: AbortSignal.timeout(4000),
       });
-      manager = r.ok && (await r.json()).service === "cpa-manager-plus";
+      if (r.ok) return (await r.json()).service;
     } catch {}
+  }
+  async function identify() {
+    const generation = session;
+    detected = plus = viaHost = false;
+    show("signin", false);
+    show("connecting", true);
+    const host = pluginHost();
+    const service = host ? "cpamp" : await serviceName();
     if (generation !== session) return;
-    plus = manager;
+    viaHost = service === "cpamp";
+    plus = service === "cpa-manager-plus";
     detected = true;
     labels();
-    key = readPanelKey();
-    panelSession = Boolean(key);
-    if (key) return update();
+    key = viaHost ? "" : readPanelKey();
+    panelSession = Boolean(host || key);
+    if (panelSession) return update();
     show("connecting", false);
     show("signin", true);
   }
@@ -465,14 +453,16 @@
     message("toast", msg);
     toastTimer = setTimeout(() => show("toast", false), 3500);
   }
-  async function request(path, options = {}) {
-    if (!key) throw new Error("badKey");
-    if (
-      ![api, configPath, directoryPath, keysPath].includes(path) &&
-      !(plus && path === aliasesPath)
-    )
-      throw new Error("failure");
-    const r = await fetch(path, {
+  async function hostRequest(path, options) {
+    const host = pluginHost();
+    if (host?.getBridgeContext(window)?.pluginId !== "cpa-queue")
+      throw new Error("badKey");
+    const target =
+      path === configPath ? { target: "config" } : { target: "route", path };
+    return host.request(window, { ...target, timeoutMs: 10000, ...options });
+  }
+  function directRequest(path, options) {
+    return fetch(path, {
       cache: "no-store",
       redirect: "error",
       credentials: "omit",
@@ -484,18 +474,39 @@
       signal: AbortSignal.timeout(10000),
       ...options,
     });
+  }
+  async function request(path, options = {}) {
+    if (!signedIn()) throw new Error("badKey");
+    const callerLookup =
+      (!viaHost && path === keysPath) || (plus && path === aliasesPath);
+    if (!callerLookup && ![api, configPath, directoryPath].includes(path))
+      throw new Error("failure");
+    const r = viaHost
+      ? await hostRequest(path, options)
+      : await directRequest(path, options);
+    if (
+      viaHost &&
+      path === configPath &&
+      !options.method &&
+      r.status === 404 &&
+      r.errorCode === "not_found"
+    )
+      return { config: {}, etag: r.etag };
     if (!r.ok)
       throw new Error(
         {
           401: "badKey",
           403: "badKey",
           404: "missing",
+          409: "conflict",
+          412: "conflict",
           429: "limited",
           400: "invalid",
         }[r.status] || "failure",
       );
-    if (options.method === "PATCH") return;
-    const obj = await r.json();
+    if (options.method === "PATCH" || options.method === "PUT") return;
+    const obj = viaHost ? JSON.parse(r.body) : await r.json();
+    if (path === configPath) return { config: obj, etag: r.etag };
     if (
       path === api &&
       (!Array.isArray(obj.series) || !Array.isArray(obj.active) || !obj.daily)
@@ -503,8 +514,9 @@
       throw new Error("failure");
     return obj;
   }
-  const reason = (e) =>
-    [
+  const reason = (e) => {
+    if (viaHost && e.message === "badKey") return t("sessionEnded");
+    return [
       "badKey",
       "missing",
       "limited",
@@ -512,10 +524,10 @@
       "badAliases",
       "conflict",
       "pending",
-      "timeZoneWarning",
     ].includes(e.message)
       ? t(e.message)
       : t("failure");
+  };
   function lock(error = "") {
     session++;
     clearTimeout(timer);
@@ -572,17 +584,21 @@
     if (event.persisted) identify();
   });
   window.addEventListener("storage", (event) => {
-    if (!panelSession || (event.key !== null && event.key !== panelAuth))
+    if (
+      viaHost ||
+      !panelSession ||
+      (event.key !== null && event.key !== panelAuth)
+    )
       return;
     if (readPanelKey() !== key) lock(t("sessionEnded"));
   });
   function schedule() {
     clearTimeout(timer);
-    if (key && state && !paused && !document.hidden)
+    if (signedIn() && state && !paused && !document.hidden)
       timer = setTimeout(update, stale ? 8000 : 2000);
   }
   async function update() {
-    if (!key || document.hidden || paused || controller) return;
+    if (!signedIn() || document.hidden || paused || controller) return;
     const ctrl = new AbortController();
     controller = ctrl;
     try {
@@ -606,7 +622,7 @@
         show(id, true);
       render();
       if (performance.now() >= nextDirectoryRefresh) refreshDirectory();
-      if (performance.now() >= nextCallerRefresh) refreshCallers();
+      if (!viaHost && performance.now() >= nextCallerRefresh) refreshCallers();
     } catch (e) {
       if (controller !== ctrl) return;
       if (!state || e.message === "badKey") {
@@ -624,8 +640,7 @@
   }
   $("access").onsubmit = async (e) => {
     e.preventDefault();
-    if (controller || !detected || (!secure && !plus) || !$("key").value.trim())
-      return;
+    if (controller || !canEnterKey() || !$("key").value.trim()) return;
     key = $("key").value.trim();
     $("key").value = "";
     $("enter").disabled = true;
@@ -635,7 +650,7 @@
   };
   document.addEventListener("visibilitychange", () => {
     clearTimeout(timer);
-    if (!document.hidden && key && !paused) update();
+    if (!document.hidden && signedIn() && !paused) update();
   });
   $("refresh").onclick = () => {
     paused = !paused;
@@ -972,14 +987,7 @@
       const name = r.label || info?.name;
       const caller = element(
         "td",
-        name ||
-          info?.mask ||
-          (r.caller &&
-          !callers.size &&
-          (!nextCallerRefresh || nextCallerRefresh === Infinity)
-            ? "…"
-            : r.caller) ||
-          t("unknown"),
+        name || info?.mask || r.caller || t("unknown"),
         name ? "" : "mono",
       );
       if (r.caller) {
@@ -1309,25 +1317,34 @@
     ]);
   }
   let editorSession = 0;
-  const localZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
-  show("useLocalZone", Boolean(localZone));
-  function updateZoneInput() {
-    const custom = $("cfgZone").value === "__custom__";
-    show("cfgCustomZone", custom);
-    $("cfgCustomZone").required = custom;
+  function offsetLabel(minutes) {
+    const n = Math.abs(minutes);
+    const remainder = n % 60;
+    return (
+      "UTC" +
+      (minutes < 0 ? "-" : "+") +
+      Math.floor(n / 60) +
+      (remainder ? ":" + String(remainder).padStart(2, "0") : "")
+    );
   }
-  function selectZone(value) {
-    const zone = value.trim();
-    $("cfgZone").value = zone;
-    $("cfgCustomZone").value = "";
-    if (!$("cfgZone").value) {
-      $("cfgZone").value = "__custom__";
-      $("cfgCustomZone").value = zone;
+  const zoneSelect = $("cfgZone");
+  for (let hour = -12; hour <= 14; hour++) {
+    const label = offsetLabel(hour * 60);
+    zoneSelect.add(new Option(label, label));
+  }
+  function selectZone(zone) {
+    // Keep an existing IANA zone or a fractional device offset verbatim.
+    zoneSelect.querySelector("option[hidden]")?.remove();
+    zoneSelect.value = zone;
+    if (!zoneSelect.value) {
+      const option = new Option(zone === "UTC" ? "UTC+0" : zone, zone);
+      option.hidden = true;
+      zoneSelect.add(option);
+      zoneSelect.value = zone;
     }
-    updateZoneInput();
   }
-  $("cfgZone").onchange = updateZoneInput;
-  $("useLocalZone").onclick = () => selectZone(localZone);
+  $("useLocalZone").onclick = () =>
+    selectZone(offsetLabel(-new Date().getTimezoneOffset()));
   async function openSettings(focusCode = "") {
     if (!state || $("editor").open) return;
     const current = session;
@@ -1347,7 +1364,7 @@
     $("editor").showModal();
     const opening = ++editorSession;
     try {
-      const [cfg, live] = await Promise.all([
+      const [{ config: cfg }, live] = await Promise.all([
         request(configPath),
         request(api),
       ]);
@@ -1397,23 +1414,7 @@
         accountLimit = Number($("cfgAccount").value),
         queue = Number($("cfgQueue").value),
         wait = Math.round(Number($("cfgWait").value) * 1000);
-      const timezone = ($("cfgZone").value === "__custom__"
-        ? $("cfgCustomZone").value
-        : $("cfgZone").value).trim();
-      const offset = offsetMinutes(timezone);
-      if (
-        !timezone ||
-        /^local$/i.test(timezone) ||
-        Number.isNaN(offset) ||
-        (offset === null && /^[+-]/.test(timezone))
-      ) throw new Error("timeZoneWarning");
-      if (offset === null) {
-        try {
-          new Intl.DateTimeFormat("en", { timeZone: timezone });
-        } catch {
-          throw new Error("timeZoneWarning");
-        }
-      }
+      const timezone = zoneSelect.value;
       function readLabels() {
         const aliases = {};
         for (const [id, row] of editing.rows) {
@@ -1433,7 +1434,7 @@
         return aliases;
       }
       const aliases = readLabels();
-      const fresh = await request(configPath);
+      const { config: fresh, etag } = await request(configPath);
       if (current !== session) return;
       if (configStamp(fresh) !== editing.stamp) throw new Error("conflict");
       const patch = {
@@ -1445,10 +1446,23 @@
       };
       if (Object.keys(aliases).length || Object.keys(editing.aliases).length)
         patch.caller_aliases = Object.keys(aliases).length ? aliases : null;
-      await request(configPath, {
-        method: "PATCH",
-        body: JSON.stringify(patch),
-      });
+      if (viaHost) {
+        // ConfigV8 PATCH merges nested maps, so it cannot remove old labels.
+        const config = { ...fresh, ...patch };
+        if (config.caller_aliases === null) delete config.caller_aliases;
+        const headers = { "Content-Type": "application/json" };
+        if (etag) headers["If-Match"] = etag;
+        await request(configPath, {
+          method: "PUT",
+          headers,
+          body: JSON.stringify(config),
+        });
+      } else {
+        await request(configPath, {
+          method: "PATCH",
+          body: JSON.stringify(patch),
+        });
+      }
       for (let i = 0; i < 12; i++) {
         await new Promise((resolve) => setTimeout(resolve, 300));
         if (current !== session) return;
@@ -1462,7 +1476,7 @@
           !s.warning
         ) {
           if (current !== session) return;
-          const confirmed = await request(configPath);
+          const { config: confirmed } = await request(configPath);
           if (current !== session) return;
           if (configStamp(confirmed) !== configStamp(patch))
             throw new Error("conflict");

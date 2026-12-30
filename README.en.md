@@ -4,9 +4,9 @@
 
 **A global and per-account concurrency limiter with a FIFO request queue for CLIProxyAPI (CPA).** A Codex WebSocket turn occupies a slot while it runs. Idle sockets consume no slots. HTTP, SSE and WebSocket requests share the same pool. The bilingual dashboard works inside CPA Manager Plus (CPAMP).
 
-**Compatibility** · CPA Queue v0.3.6 was tested with CLIProxyAPI **8.1.37**. Use a build with native plugin ABI v2 support.
+**Compatibility** · CPA Queue v0.3.7 was tested with CLIProxyAPI **8.1.37 and 8.1.40**. Use a build with native plugin ABI v2 support. Linux releases are built on Ubuntu 24.04 and require **glibc 2.34 or later** (`GLIBC_2.34`).
 
-**v0.3.6** lets you pick a preset, use your device time zone, or enter a custom value for daily stats.
+**v0.3.7** opens directly from the CPAMP 2.0 Queue menu and retains CPAMP 1.x sign-in. Existing v0.3.6 settings carry over.
 
 **Intel Mac support.** On macOS, match the CPA process architecture. Use `darwin_amd64` for Intel CPA, including under Rosetta, and `darwin_arm64` for native Apple Silicon CPA.
 
@@ -38,6 +38,8 @@ The oldest eligible waiter goes first. Both limits share one queue and one wait 
 ## Install
 
 Use a CLIProxyAPI build with native ABI v2 plugin support. Avoid the `no-plugin` binaries. Native libraries run in the host process, so verify the publisher and release before installing.
+
+**Upgrading** · Update the plugin before CPAMP if possible. Use the store for store installations. For manual updates, back up the config and old library outside the plugin directory, stop CPA, replace the library and start CPA. Keep your current `config.yaml` and check the dashboard version and limits. Replacing a file under the same name while CPA runs may leave the old code active. A restart interrupts connections. Reloading the library clears in-memory queue statistics.
 
 **[Plugin store](https://github.com/router-for-me/CLIProxyAPI-Plugins-Store/pull/502)** · Search for `cpa-queue`, `CPA Queue`, `concurrency`, or `FIFO queue`. For a custom catalog, append this [registry](https://raw.githubusercontent.com/liao-hao/cpa-queue/main/registry.json) to your existing store sources and refresh. Verify the repository is `liao-hao/cpa-queue` before enabling the plugin.
 
@@ -91,19 +93,20 @@ Set either queue capacity or wait timeout to zero to reject excess demand immedi
 
 Open **并发队列 · Queue** in the CPAMP sidebar or plugin manager.
 
-- The dashboard can reuse credentials saved by stock CPAMP 1.14.14 or CPAMC 1.29.9. Both the panel and API must share the dashboard’s origin. Removing or changing the saved key locks a dashboard opened this way.
-- If no usable key is available or the initial connection fails, sign in manually. Use the **CPAMP admin key** in full manager mode. For direct CPA access, open `/v0/resource/plugins/cpa-queue/dashboard` over HTTPS and enter the CPA management key. HTTP is allowed only when the dashboard detects the full CPAMP manager. Use it only on a trusted private network.
+- **CPAMP 2.0** sends queue, account and settings requests through [Plugin Host Bridge v1](https://cpamp-docs.seakee.dev/reference/plugin-development.html). Queue needs no admin key or saved password. After locking or session expiry, sign in to CPAMP and reopen Queue. If an older plugin asks for HTTPS, update the plugin and refresh CPAMP.
+- **CPAMP 1.14.14 and CPAMC 1.29.9** can reuse saved credentials. Both the panel and API must share the dashboard’s origin. Removing or changing the saved key locks a dashboard opened this way.
+- For manual sign-in with CPAMP 1.x in full manager mode, enter the **CPAMP admin key**. For direct CPA access, open `/v0/resource/plugins/cpa-queue/dashboard` over HTTPS and enter the CPA management key. Restrict HTTP to CPAMP on a trusted private network.
 - The dashboard uses keys in memory only and never writes them to browser storage. **Lock dashboard** clears the current view and leaves your manager login intact. Reopening the dashboard can sign you in again.
 - The account list and request tables show recognized providers, for example `Codex · studio@example.com` and `Gemini · API Key · 123456789abc`. Named OpenAI-compatible providers share the display name `OpenAI Compatible`. The list includes unused enabled credentials and shows running, waiting and peak counts. Credentials without an email use a 12-character ID. Duplicate emails get an ID suffix.
 - **Mask emails** hides addresses in both views while keeping the provider and credential type labels visible. **Show emails** restores addresses. The current tab remembers the toggle.
 - The dashboard refreshes every two seconds while visible. Pause updates at any time. Inspect five-second peaks over the last 5, 15 or 30 minutes.
-- Running, queued and recent requests show the queue override, then the CPAMP alias, then a masked API key. Short keys reveal fewer characters. Unmatched callers retain the 12-character anonymous ID.
-- Select a caller or expand **Caller labels** in settings to enter an override. Clear it and save to restore automatic display. This leaves CPAMP aliases unchanged. Never enter keys in labels.
-- After sign-in, the dashboard reads the full client API key list from the same-origin management API about every two minutes and matches callers in browser memory. Only full CPAMP mode requests aliases. Automatic names and keys stay out of plugin configuration and browser storage. Use HTTPS or restrict HTTP to CPAMP on a trusted private network.
+- Choose a whole-hour offset from `UTC-12` to `UTC+14`. **Use device time zone** selects the current fixed offset, including fractional hours. For daylight saving rules, set an IANA name in `config.yaml`. Settings retain the current value until you select another zone.
+- **Caller labels** take precedence in all views. The CPAMP 2.0 bridge does not expose client keys or CPAMP aliases, so callers without a custom label appear as 12-character IDs. Select an ID or expand **Caller labels** in settings to enter a name. Clear it and save to restore the default display. This leaves CPAMP aliases unchanged. Never enter keys in labels.
+- Other sign-in modes read the client key list from the same-origin management API about every two minutes and match callers in memory. Only full CPAMP 1.x requests aliases. Without a custom label, Queue displays the CPAMP alias, a masked key or the caller ID, in that order. Automatic names and keys stay out of plugin configuration and browser storage.
 - The last 50 queue outcomes and immediate rejections stay in memory. Average wait covers admitted waiters only. Daily stats start at midnight or plugin startup, whichever came later. Restarting or replacing the library clears history.
 - The public page is a static UI. Authenticated `GET /v0/management/cpa-queue/status` returns counters and short IDs. A separate management route, `GET /v0/management/cpa-queue/accounts`, returns IDs, recognized providers, credential types and available emails. The visible dashboard refreshes this mapping approximately every two minutes while polling. Masking affects display only. Authorized administrators can still retrieve the email list. The plugin keeps addresses out of configuration, statistics and browser storage.
-- Settings use CPA’s built-in `PATCH /v0/management/plugins/cpa-queue/config`. The plugin opts out of request bodies and does not log prompts, raw keys or headers.
-- Reverse proxies should forward both `/v0/resource/plugins/` and `/v0/management/` to the same management service. Invalid settings show a warning and retain the last good configuration, or defaults on first start.
+- CPAMP 2.0 saves settings through the host's ConfigV8 API. Older panels and direct connections use `PATCH /v0/management/plugins/cpa-queue/config`. The plugin opts out of inference request bodies and does not log prompts, raw keys or headers.
+- Reverse proxies should route the console, management API, `/v0/resource/plugins/` and **`/health`** to the same CPAMP service. Over plain HTTP, omitting `/health` prevents detection of CPAMP 1.x and disables manual sign-in. Use `/v0/management/` on 1.x and the configured management prefix on 2.0.
 
 ## Compatibility and support
 

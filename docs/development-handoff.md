@@ -1,6 +1,6 @@
 # CPA Queue 开发交接
 
-当前开发版本为 v0.3.6。[用户配置](../README.md) · [构建与发布](../CONTRIBUTING.md) · [开发约定](../AGENTS.md)
+当前开发版本为 v0.3.7。[用户配置](../README.md) · [构建与发布](../CONTRIBUTING.md) · [开发约定](../AGENTS.md)
 
 [GitHub Actions](../.github/workflows/ci.yml) 在普通推送和 PR 上跑 Go、浏览器及 Linux amd64 集成测试。手动运行或推送 `release/` 下的分支可演练六个平台（Linux、macOS 和 Windows 各含 amd64、arm64），不会发布。各平台用真实 CPA 进程加载动态库，日志中的峰值来自本地模拟上游。只有推送与 `main.go` 版本相符的 `vX.Y.Z` 标签并通过全部检查，才会创建正式 Release。升级宿主或 Windows 编译器时同步更新[下载校验值](../scripts/ci_host.py)和工作流中的发布说明。
 
@@ -67,12 +67,13 @@ Linux amd64、CPA 8.1.37、Candy 0.4.10、开启请求日志，客户端与模�
 
 - 静态页面可匿名加载。状态和账号目录分别由认证接口 `/v0/management/cpa-queue/status`、`/v0/management/cpa-queue/accounts` 提供。未登录应返回 401 或 403。前者约每 2 秒刷新，后者约每 2 分钟调用一次 `host.auth.list`。脱敏仅改变显示，标签页只保存开关。
 - 面板按短编号合并状态和目录，尚未使用的已启用凭据也会显示。目录过滤 `disabled=true` 或 `status=disabled` 的记录。可选字段 `provider` 只返回已知供应商的显示名，`openai-compatible-*` 统一显示为 `OpenAI Compatible`，`kind` 只取宿主 `account_type` 中的 `api_key` 或 `oauth`。宿主的 `account` 可能包含完整密钥，禁止透传。缺少邮箱时保留短编号，不能据此推断凭据类型。
-- 启动和从往返缓存恢复时先检查 `/health`。仅在 HTTPS 或识别为 `cpa-manager-plus` 时只读尝试 `localStorage` 中的 `cli-proxy-auth`。原版 [CPAMP 1.14.14](https://github.com/cpamp-hq/cpamp/blob/v1.14.14/apps/web/src/utils/encryption.ts) 与 [CPAMC 1.29.9](https://github.com/router-for-me/Cli-Proxy-API-Management-Center/blob/v1.29.9/src/utils/encryption.ts) 的 v2 字节混淆格式不同，也兼容 v1 和明文 JSON。插件从不保存密钥。
-- CPAMP 完整版的 `apiBase` 指向管理服务，直连模式和 CPAMC 指向 CPA。`sessionPanelBase` 是 CPAMP 面板地址。两个字段均须为空、缺省或同源。已退出、未记住密钥或初连失败时回到手动登录。完整版先验证配置接口，再取状态。自动登录时收到存储变更事件会重新核对密钥，失效或更换即锁定。手动锁定只清空当前页。
-- 统计时区支持 IANA 名称或 `-12:00` 至 `+14:00` 的固定偏移（如 `UTC+8`）。面板提供常用时区、本机时区和自定义输入，固定偏移同时用于日统计和面板时间显示。
-- 配置保存使用 CPA 的 `PATCH /v0/management/plugins/cpa-queue/config`，写入前检查冲突，写入后核对生效值。
-- 登录成功后，`refreshCallers` 从同源认证接口 `/v0/management/api-keys` 读取客户端密钥，仅 CPAMP 完整版同时读取 `/v0/management/api-key-aliases`。当前页每两分钟更新，失败时约 30 秒后重试。CPAMP 用去除首尾空白后的密钥摘要，CPA 用带命名空间的 [CallerScope](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.37/sdk/cliproxy/session/identity.go#L220-L228) 前 12 位。[sha256.js](../web/sha256.js) 来自 CPAMP 1.14.14，兼容私网 HTTP，与 app.js 一起嵌入并计算 CSP 摘要。
+- 启动和从往返缓存恢复时先检查同源父窗口的 [CPAMP 2.0 Plugin Host Bridge v1](https://cpamp-docs.seakee.dev/reference/plugin-development.html)。通过 `getBridgeContext(window)` 核对插件 ID。状态和账号列表使用 `target: "route"` 和原声明路径，宿主负责添加管理前缀、鉴权及插件版本请求头。配置使用 `target: "config"`。此模式不读取面板凭证、客户端密钥或 CPAMP 备注，调用方显示插件备注或短编号。锁定或登录失效后重新从菜单进入。
+- 没有桥接时检查 `/health`。`service=cpamp` 表示 CPAMP 2.0，单独打开资源页只引导用户回到菜单，不能直接向旧接口提交密钥。纯 HTTP 反代 CPAMP 1.x 时必须转发 `/health` 才能识别宿主并允许手动登录。仅在 HTTPS 或识别为 `cpa-manager-plus` 时只读尝试 `localStorage` 中的 `cli-proxy-auth`。原版 [CPAMP 1.14.14](https://github.com/cpamp-hq/cpamp/blob/v1.14.14/apps/web/src/utils/encryption.ts) 与 [CPAMC 1.29.9](https://github.com/router-for-me/Cli-Proxy-API-Management-Center/blob/v1.29.9/src/utils/encryption.ts) 的 v2 字节混淆格式不同，也兼容 v1 和明文 JSON。插件从不保存密钥。
+- CPAMP 1.x 完整版的 `apiBase` 指向管理服务，直连模式和 CPAMC 指向 CPA。`sessionPanelBase` 是 CPAMP 面板地址。两个字段均须为空、缺省或同源。已退出、未记住密钥或初连失败时回到手动登录。完整版先验证配置接口，再取状态。自动登录时收到存储变更事件会重新核对密钥，失效或更换即锁定。手动锁定只清空当前页。
+- 统计时区支持 IANA 名称或 `-12:00` 至 `+14:00` 的固定偏移（如 `UTC+8`）。面板仅列出 27 个整点偏移，本机按钮用当前的 `getTimezoneOffset()` 计算固定偏移。已有 IANA 名称和非整点值直接显示并原样保存，避免无意改动统计日界线。
+- 配置保存前检查冲突，保存后核对生效值。CPAMP 2.0 通过宿主读取最新配置及 ETag，合并保留其他字段，使用带 `If-Match` 的 PUT 写回。ConfigV8 的 PATCH 会递归合并对象，无法删除旧备注。旧版和直连使用 CPA 的 `PATCH /v0/management/plugins/cpa-queue/config`。
+- 未使用桥接且登录成功时，`refreshCallers` 从同源认证接口 `/v0/management/api-keys` 读取客户端密钥，仅 CPAMP 1.x 完整版同时读取 `/v0/management/api-key-aliases`。当前页每两分钟更新，失败时约 30 秒后重试。CPAMP 用去除首尾空白后的密钥摘要，CPA 用带命名空间的 [CallerScope](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.37/sdk/cliproxy/session/identity.go#L220-L228) 前 12 位。[sha256.js](../web/sha256.js) 来自 CPAMP 1.14.14，兼容私网 HTTP，与 app.js 一起嵌入并计算 CSP 摘要。
 - 面板只保留短编号、脱敏提示和可用备注，锁定时清空。显示顺序为插件备注、CPAMP 备注、脱敏密钥、短编号。设置按编号自动列出调用方，只有手填值进入 `caller_aliases`。测试需覆盖缺少管理权限、未安装 CPAMP、清空覆盖值和自动名称不回写。
 - [集成测试](../tests/integration.py) 用较小的上限复现关键行为，包含真实 CPA 进程和模拟上游。[浏览器测试](../tests/browser.py) 使用合成数据。上面的完整规模压测与 OAuth 故障实验是历史专项验证，常规测试不会自动重跑全部场景。
-- SDK 依赖为 v8.1.33，v0.3.6 的实测宿主为 8.1.37。升级先确认原生插件 ABI v2 支持，再核对已注册、实际生效、版本和模拟上游峰值。仅检查进程存活可能漏掉注册失败。替换动态库会清空内存统计。
+- SDK 依赖为 v8.1.33，v0.3.7 已在 macOS arm64 上用 8.1.37、8.1.40 和 Linux amd64 上用 8.1.40 跑过模拟上游集成测试。8.1.40 热更新看文件路径，商店安装还需匹配 `store.version`。只覆盖同名库不会切换正在运行的代码。升级先确认原生插件 ABI v2 支持，再核对已注册、实际生效、版本和模拟上游峰值。仅检查进程存活可能漏掉注册失败。替换动态库会清空内存统计。
 - [官方商店](https://github.com/router-for-me/CLIProxyAPI-Plugins-Store/pull/502) 按 GitHub 最新正式 Release 解析版本。若已安装版本可见而商店版本为空，先查重复源。手动安装且同 ID 来自多个源时，[CPA 可能跳过版本检查](https://github.com/router-for-me/CLIProxyAPI/blob/v8.1.37/internal/api/handlers/management/plugin_store.go#L812-L826)。

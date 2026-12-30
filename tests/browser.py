@@ -102,7 +102,7 @@ def snapshot():
     )
     recent[6].update(waitMs=0, outcome="full")
     return {
-        "version": "0.3.6",
+        "version": "0.3.7",
         "now": now,
         "timezone": "Asia/Shanghai",
         "limit": 10,
@@ -217,7 +217,7 @@ async def linked_dashboard(browser, html):
         "wait_timeout": "5s",
         "timezone": "Asia/Shanghai",
     }
-    plus = True
+    service = "cpa-manager-plus"
     failure = None
 
     async def serve(route):
@@ -230,9 +230,7 @@ async def linked_dashboard(browser, html):
             )
         if req.url.endswith("/health"):
             assert "authorization" not in req.headers
-            return await route.fulfill(
-                json={"service": "cpa-manager-plus" if plus else "cpa"}
-            )
+            return await route.fulfill(json={"service": service})
         path = next(
             (
                 p
@@ -251,7 +249,9 @@ async def linked_dashboard(browser, html):
         if failure and path == failure[0]:
             return await route.fulfill(status=failure[1])
         if path in (KEYS, ALIASES):
-            assert req.method == "GET" and (plus or path != ALIASES)
+            assert req.method == "GET" and (
+                service == "cpa-manager-plus" or path != ALIASES
+            )
             return await route.fulfill(
                 json={"api-keys": keys} if path == KEYS else {"items": aliases}
             )
@@ -460,8 +460,79 @@ async def linked_dashboard(browser, html):
     await frame.locator("#signout").click()
     await locked()
 
+    # A v2 health response alone must never authorize HTTP key entry.
+    service = "cpamp"
+    await open_queue("cpamp")
+    await locked()
+    assert not await frame.locator("#key").is_visible()
+    assert await frame.locator("body").evaluate("() => window.authReads") == 0
+    assert not requests
+
+    # CPAMP 2 owns authentication, config and the two declared plugin routes.
+    await page.evaluate(
+        """({stats, config, routes}) => {
+          window.calls = []
+          window.cfg = {...config, priority: 100, enabled: true}
+          window.__CPAMP_PLUGIN_HOST__ = {
+            version: 1,
+            getBridgeContext: () => ({pluginId:'cpa-queue', mode:'full-web'}),
+            async request(caller, req) {
+              if (caller !== document.querySelector('iframe').contentWindow)
+                throw Error('Unknown frame')
+              calls.push([req.target, req.path, req.headers])
+              if (req.method === 'PUT') {
+                window.cfg = JSON.parse(req.body)
+                stats.limit = cfg.max_concurrency
+              }
+              const data = req.target === 'config' ? cfg : routes[req.path]
+              return {ok:true, status:200, body:JSON.stringify(data), etag:'"cfg1"'}
+            }
+          }
+          routes['/v0/management/cpa-queue/status'] = stats
+        }""",
+        {"stats": stats, "config": config, "routes": {DIRECTORY: MAIL}},
+    )
+    await open_queue("cpamp")
+    await frame.locator("#maskEmail").wait_for()
+    assert "Using panel sign-in" in await frame.locator("#version").inner_text()
+    assert (await frame.locator("#items .caller").all_text_contents())[:2] == [
+        stats["active"][0]["caller"],
+        "Manual",
+    ]
+    assert await frame.locator("body").evaluate("() => window.authReads") == 0
+    await frame.locator("#settings").click()
+    await frame.locator("#cfgLimit").fill("12")
+    await frame.locator("#aliases summary").click()
+    await frame.locator("#aliasRows button").first.click()
+    await frame.locator("#save").click()
+    await frame.locator("#editor").wait_for(state="hidden")
+    saved = await page.evaluate("window.cfg")
+    assert saved["max_concurrency"] == 12 and saved["timezone"] == "Asia/Shanghai"
+    assert (
+        saved["enabled"] and saved["priority"] == 100 and "caller_aliases" not in saved
+    )
+    calls = await page.evaluate("window.calls")
+    assert {(target, path) for target, path, _ in calls} == {
+        ("route", STATUS),
+        ("route", DIRECTORY),
+        ("config", None),
+    }
+    assert [h for _, _, h in calls if h] == [
+        {"Content-Type": "application/json", "If-Match": '"cfg1"'}
+    ]
+    assert not requests
+    await frame.locator("#signout").click()
+    await locked()
+    await open_queue("cpamp")
+    await frame.locator("#maskEmail").wait_for()
+    await page.evaluate("__CPAMP_PLUGIN_HOST__.getBridgeContext = () => null")
+    await frame.locator("#settings").click()
+    await locked()
+    assert "session ended" in await frame.locator("#authError").inner_text()
+    await page.evaluate("delete window.__CPAMP_PLUGIN_HOST__")
+
     # Plain HTTP without the manager must neither read nor submit a key.
-    plus = False
+    service = "cpa"
     await open_queue("cpamc")
     await locked()
     assert await frame.locator("#key").is_disabled()
@@ -532,7 +603,7 @@ async def linked_dashboard(browser, html):
     assert not errors, errors
     await ctx.close()
     print(
-        "PASS read-only CPAMP/CPAMC login, transport, origin, logout, lock, recovery and settings"
+        "PASS CPAMP 2 bridge, CPAMP 1/CPAMC login, transport, origin, logout, lock, recovery and settings"
     )
 
 
@@ -638,27 +709,22 @@ async def test():
         await page.locator("#save:enabled").wait_for()
         assert await page.locator("#accountsEditor").count() == 0
         zone = page.locator("#cfgZone")
-        custom_zone = page.locator("#cfgCustomZone")
         assert await zone.input_value() == "Asia/Shanghai"
-        assert not await custom_zone.is_visible()
+        assert not await page.locator("#cfgCustomZone").count()
+        assert await zone.locator("option:not([hidden])").all_text_contents() == [
+            f"UTC{h:+d}" for h in range(-12, 15)
+        ]
         await page.mouse.move(0, 0)
         await shot("settings")
-        await zone.select_option("Asia/Tokyo")
+        await page.click("#useLocalZone")
+        assert await zone.input_value() == "UTC+5:30"
         await page.click("#save")
         await page.locator("#editor").wait_for(state="hidden")
-        assert config["timezone"] == "Asia/Tokyo"
+        assert config["timezone"] == "UTC+5:30"
         await page.click("#settings")
         await page.locator("#save:enabled").wait_for()
-        assert await zone.input_value() == "Asia/Tokyo"
-        await page.click("#useLocalZone")
-        assert await zone.input_value() == "__custom__"
-        assert await custom_zone.is_visible()
-        assert await custom_zone.input_value() in ("Asia/Kolkata", "Asia/Calcutta")
-        await custom_zone.fill("UTC+8:60")
-        await page.click("#save")
-        await page.locator("#formError").wait_for()
-        assert config["timezone"] == "Asia/Tokyo"
-        await custom_zone.fill("UTC+8")
+        assert await zone.input_value() == "UTC+5:30"
+        await zone.select_option("UTC+8")
         await page.click("#save")
         await page.locator("#editor").wait_for(state="hidden")
         assert config["timezone"] == "UTC+8"
@@ -669,9 +735,7 @@ async def test():
         assert f"{fixed_time} 起 · UTC+8" in await page.locator("#since").inner_text()
         await page.click("#settings")
         await page.locator("#save:enabled").wait_for()
-        assert await zone.input_value() == "__custom__"
-        assert await custom_zone.is_visible()
-        assert await custom_zone.input_value() == "UTC+8"
+        assert await zone.input_value() == "UTC+8"
         await page.click("#discard")
         await page.click("#locale")
         await page.mouse.move(0, 0)
